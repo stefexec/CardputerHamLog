@@ -25,7 +25,7 @@ Portal: <https://dev.cardputer.cc/#/upload>
 
 - Application name: `HamLog`
 - One-line summary (maximum 80 characters): `Ham Radio Log for Cardputer Zero`
-- Description: `Portable Ham Radio QSO logger for Cardputer Zero with ADIF export, band statistics, multi-language UI, country flags, and HamDB/QRZ callsign lookup.`
+- Description: `Portable Ham Radio QSO logger for Cardputer Zero with ADIF export, band statistics, multi-language UI, country flags, and HamDB/QRZ callsign lookup. SOTA, POTA and contest modes with dupe check per band and mode. New in 0.1.2: battery saving with automatic display off, status bar with clock and battery level, cleaner layout with last QSO and today's count, standard ADIF modes and submodes, more bands, and many fixes so no QSO gets lost. Existing logs keep working.`
 - Categories (maximum 6): `Radio & Comms`
 
 ## Assets
@@ -47,14 +47,14 @@ Portal: <https://dev.cardputer.cc/#/upload>
 - [x] Listing copy and categories have been reviewed.
 - [x] Four clean 320 x 170 baseline screenshots exist.
 - [x] No credentials, tokens, or private server details are embedded.
-- [ ] The user explicitly approved external submission.
+- [x] The user explicitly approved external submission.
 
 ## Submission Result
 
-- Status: `prepared, not submitted`
+- Status: `submitted, waiting for the automatic merge`
 - Submit with: `czdev publish --deb build/hamlog_0.1.2_arm64.deb`
-- Release URL: pending
-- Tracking or pull-request URL: pending
+- Release URL: <https://github.com/stefexec/CardputerHamLog/releases/tag/v0.1.2>
+- Tracking or pull-request URL: <https://github.com/CardputerZero/packages/pull/1934>
 
 ### Previous: 0.1.1
 
