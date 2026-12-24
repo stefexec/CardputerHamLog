@@ -1,9 +1,24 @@
 import pygame
 import os
+from calendar import monthrange
 from flag_utils import get_flag_surface
+from hud import HEADER_HEIGHT, hud
 from language import get_string
-from logger import delete_qso_record, get_band_from_freq, update_qso_record
-from datetime import datetime
+from logger import (
+    APP_MODE,
+    BANDS,
+    delete_qso_record,
+    get_band_from_freq,
+    load_records,
+    mode_fields,
+    mode_name,
+    normalize_mode,
+    update_qso_record,
+    worked_calls,
+    worked_key,
+)
+from datetime import datetime, timezone
+from version import VERSION
 
 def draw_callsign_and_flag(screen, font, callsign, color, center_x, y, flag_sprite_sheet):
     """Draws a callsign with its flag, centered horizontally."""
@@ -12,9 +27,7 @@ def draw_callsign_and_flag(screen, font, callsign, color, center_x, y, flag_spri
 
     callsign_surf = font.render(callsign, True, color)
     
-    flag_surf = None
-    if flag_sprite_sheet:
-        flag_surf = get_flag_surface(callsign, flag_sprite_sheet)
+    flag_surf = get_flag_surface(callsign, flag_sprite_sheet)
 
     total_width = callsign_surf.get_width()
     if flag_surf:
@@ -50,7 +63,7 @@ class MainScreen:
         self.on_time_edit = on_time_edit
 
         self.fields = self.build_fields()
-        self.bottom_nav = [pygame.Rect(10, 138, 240, 25), pygame.Rect(255, 138, 25, 25), pygame.Rect(285, 138, 25, 25)]
+        self.bottom_nav = [pygame.Rect(8, 137, 236, 28), pygame.Rect(248, 137, 30, 28), pygame.Rect(282, 137, 30, 28)]
         self.bottom_focus = 0
         self.is_auto_time = True
         self.qso_datetime = None
@@ -58,33 +71,36 @@ class MainScreen:
         self.main_grid_active = True
         self.fields[0][0].active = True
         self.clear_on_next_input = True
-        self.cursor_timer = 0
-        self.callsign_cache = set()
+        self.worked = {}
+        self.last_qso = None
+        self.qsos_per_day = {}
 
     def build_fields(self):
         sota_active = self.user_config.get("sota_mode", "0") == "1"
         pota_active = self.user_config.get("pota_mode", "0") == "1"
         contest_active = self.user_config.get("contest_mode", "0") == "1"
         base_fields = [
-            [UIField(pygame.Rect(10, 23, 140, 25), get_string(self.lang, "callsign")), UIField(pygame.Rect(0, 0, 0, 0), "lookup", ""), UIField(pygame.Rect(170, 23, 140, 25), get_string(self.lang, "freq"), self.app_state["freq"])],
-            [UIField(pygame.Rect(10,63,65,25), get_string(self.lang, "rst_s"), "59"), UIField(pygame.Rect(85,63,65,25), get_string(self.lang, "rst_r"), "59"), UIField(pygame.Rect(170,63,140,25), get_string(self.lang, "mode"), self.app_state["mode"])]
+            [UIField(pygame.Rect(8, 22, 150, 34), get_string(self.lang, "callsign")), UIField(pygame.Rect(0, 0, 0, 0), "lookup", ""), UIField(pygame.Rect(162, 22, 150, 34), get_string(self.lang, "freq"), self.app_state["freq"])],
+            [UIField(pygame.Rect(8,60,73,34), get_string(self.lang, "rst_s"), "59"), UIField(pygame.Rect(85,60,73,34), get_string(self.lang, "rst_r"), "59"), UIField(pygame.Rect(162,60,150,34), get_string(self.lang, "mode"), self.app_state["mode"])]
         ]
         if sota_active:
-            base_fields.append([UIField(pygame.Rect(10,103,140,25), get_string(self.lang, "my_sota"), self.app_state.get("my_sota", "")), UIField(pygame.Rect(170,103,140,25), get_string(self.lang, "sota_ref"), self.app_state.get("sota_ref", ""))])
+            base_fields.append([UIField(pygame.Rect(8,98,150,34), get_string(self.lang, "my_sota"), self.app_state.get("my_sota", "")), UIField(pygame.Rect(162,98,150,34), get_string(self.lang, "sota_ref"), self.app_state.get("sota_ref", ""))])
         elif pota_active:
-            base_fields.append([UIField(pygame.Rect(10,103,140,25), get_string(self.lang, "my_pota"), self.app_state.get("my_pota", "")), UIField(pygame.Rect(170,103,140,25), get_string(self.lang, "pota_ref"), self.app_state.get("pota_ref", ""))])
+            base_fields.append([UIField(pygame.Rect(8,98,150,34), get_string(self.lang, "my_pota"), self.app_state.get("my_pota", "")), UIField(pygame.Rect(162,98,150,34), get_string(self.lang, "pota_ref"), self.app_state.get("pota_ref", ""))])
         elif contest_active:
-            base_fields.append([UIField(pygame.Rect(10,103,140,25), get_string(self.lang, "stx"), self.app_state.get("stx_string", "001")), UIField(pygame.Rect(170,103,140,25), get_string(self.lang, "srx"), self.app_state.get("srx_string", ""))])
+            base_fields.append([UIField(pygame.Rect(8,98,150,34), get_string(self.lang, "stx"), self.app_state.get("stx_string", "001")), UIField(pygame.Rect(162,98,150,34), get_string(self.lang, "srx"), self.app_state.get("srx_string", ""))])
+        self.extra_mode = (sota_active, pota_active, contest_active)
         base_fields.append([None, None, None]) # Dummy row
         return base_fields
 
     def update_fields(self):
-        old_extra_row = self.fields[2] if len(self.fields) > 3 else None
+        """Rebuilds the fields after a settings change without losing what was typed."""
+        old_fields, old_extra_mode = self.fields, self.extra_mode
         self.fields = self.build_fields()
-        if old_extra_row and len(self.fields) > 3:
-            if self.fields[2][0].label == old_extra_row[0].label:
-                self.fields[2][0].value = old_extra_row[0].value
-                self.fields[2][1].value = old_extra_row[1].value
+        keep_rows = len(self.fields) - 1 if self.extra_mode == old_extra_mode else 2
+        for new_row, old_row in zip(self.fields[:keep_rows], old_fields):
+            for new_field, old_field in zip(new_row, old_row):
+                new_field.value, new_field.active = old_field.value, old_field.active
         
         if self.main_grid_active and self.active_pos[0] >= len(self.fields) - 1:
             self.active_pos[0] = len(self.fields) - 2
@@ -93,6 +109,24 @@ class MainScreen:
                 for f in r:
                     if f: f.active = False
             self.fields[self.active_pos[0]][self.active_pos[1]].active = True
+
+    def load_log(self, log_file):
+        """Reads what the screen shows about the log: dupes, last QSO and today's count."""
+        records = load_records(log_file)
+        self.worked = worked_calls(records)
+        self.last_qso = records[-1].fields if records else None
+        self.qsos_per_day = {}
+        for record in records:
+            date = record.fields.get("QSO_DATE", "")
+            self.qsos_per_day[date] = self.qsos_per_day.get(date, 0) + 1
+
+    def is_dupe(self, call):
+        """Contests count a station once per band and mode, otherwise any earlier QSO counts."""
+        worked = self.worked.get(call.strip().upper())
+        if worked and self.user_config.get("contest_mode", "0") == "1":
+            band = get_band_from_freq(self.fields[0][2].value)
+            return worked_key(band, mode_fields(self.fields[1][2].value)) in worked
+        return bool(worked)
 
     def handle_event(self, event):
         active_field = None
@@ -155,12 +189,12 @@ class MainScreen:
         elif event.key == pygame.K_RETURN:
             if active_field and active_field.label == "lookup":
                 callsign_to_lookup = self.fields[0][0].value
-                if callsign_to_lookup:
-                    self.on_lookup(callsign_to_lookup.upper(), False)
+                if callsign_to_lookup.strip():
+                    self.on_lookup(callsign_to_lookup.strip().upper())
             elif active_field and active_field.label == get_string(self.lang, "callsign"):
                 call,freq,mode = self.fields[0][0].value,self.fields[0][2].value,self.fields[1][2].value
                 band = get_band_from_freq(freq)
-                if call and band != "N/A":
+                if call.strip():
                     my_sota, sota_ref, my_pota, pota_ref, stx_str, srx_str = "", "", "", "", "", ""
                     if len(self.fields) > 3:
                         if self.user_config.get("sota_mode", "0") == "1": my_sota, sota_ref = self.fields[2][0].value, self.fields[2][1].value
@@ -173,8 +207,6 @@ class MainScreen:
                         "stx_str": stx_str, "srx_str": srx_str
                     }
                     self.on_log_qso(qso_data)
-                elif not call:
-                    self.on_lookup("", True) # clear cache
             elif active_field and active_field.label == get_string(self.lang, "mode"): 
                 self.on_mode_select()
             elif not self.main_grid_active:
@@ -188,130 +220,129 @@ class MainScreen:
             active_field.value=active_field.value[:-1]
             return "active"
             
-        elif active_field and active_field.label != "lookup" and event.unicode.isprintable():
-            if self.clear_on_next_input: active_field.value, self.clear_on_next_input = "", False
-            if active_field.label == get_string(self.lang, "callsign"):
-                active_field.value += event.unicode.upper()
-            elif active_field.label == get_string(self.lang, "freq"):
-                val,char=active_field.value,event.unicode
-                if char.isdigit():
-                    if '.' in val and len(val.split('.')[1])>=6: pass
-                    elif ',' in val and len(val.split(',')[1])>=6: pass
-                    else: active_field.value+=char
-                elif char in '.,' and '.' not in val and ',' not in val: active_field.value+=char
+        elif active_field and active_field.label != "lookup" and event.unicode and event.unicode.isprintable():
+            char = event.unicode.upper()
+            val = "" if self.clear_on_next_input else active_field.value
+            if active_field.label == get_string(self.lang, "freq"):
+                decimals = val.replace(',', '.').partition('.')[2]
+                accepted = (char.isdigit() and len(decimals) < 6) or (char in '.,' and '.' not in val and ',' not in val)
             elif active_field.label in [get_string(self.lang, "rst_s"), get_string(self.lang, "rst_r")]:
-                if event.unicode.isdigit() and len(active_field.value)<2: active_field.value+=event.unicode
-            else: active_field.value+=event.unicode.upper()
+                # 59, 599 (CW) or a signal report in dB such as -12 (digital modes)
+                accepted = len(val) < 3 and (char.isdigit() or (char in '+-' and not val))
+            else:
+                accepted = True
+            if accepted:
+                active_field.value, self.clear_on_next_input = val + char, False
             return "active"
 
         return None
 
     def draw(self, screen):
-        self.cursor_timer += 1
-        screen.fill(self.theme.bg_color)
-        lookup_icon_active = self.main_grid_active and self.active_pos == [0, 1]
-        
-        for r_idx, r in enumerate(self.fields):
-            if r_idx == len(self.fields) - 1: continue
-            for f_idx, f in enumerate(r):
-                if f:
-                    if f.label == "lookup": continue
+        extra = next((name for name, on in zip(("SOTA", "POTA", "Contest"), self.extra_mode) if on), "")
+        hud.draw_header(screen, self.theme, f"HamLog  {extra}")
+        for row in self.fields[:-1]:
+            for field in row:
+                if field.label != "lookup":
+                    self._draw_field(screen, field)
+        if len(self.fields) == 3:
+            self._draw_last_qso(screen)
+        self._draw_bottom(screen)
 
-                    # 1. Draw labels and decorations
-                    if f.label == get_string(self.lang, "freq"):
-                        band_val = get_band_from_freq(f.value)
-                        display_label = f"{f.label} [{band_val}]" if band_val and band_val != "N/A" else f.label
-                        l_surf = self.small_font.render(display_label, True, self.theme.text_color)
-                        screen.blit(l_surf, (f.rect.x, f.rect.y-14))
-                    elif f.label == get_string(self.lang, "callsign"):
-                        l_surf = self.small_font.render(f.label, True, self.theme.text_color)
-                        screen.blit(l_surf, (f.rect.x, f.rect.y-14))
-                        
-                        lookup_icon_rect = pygame.Rect(f.rect.x + l_surf.get_width() + 5, f.rect.y - 14, 20, 14)
-                        icon_color = self.theme.highlight_color if lookup_icon_active else self.theme.text_color
-                        lookup_surf = self.small_font.render("󰍉", True, icon_color)
-                        screen.blit(lookup_surf, lookup_icon_rect)
-                        if lookup_icon_active:
-                            pygame.draw.rect(screen, self.theme.highlight_color, lookup_icon_rect.inflate(4,4), 1, border_radius=3)
+    def _draw_field(self, screen, field):
+        theme, rect = self.theme, field.rect
+        hud.draw_card(screen, theme, rect, field.active)
+        label = hud.font.render(field.label, True, theme.highlight_color if field.active else theme.muted_color)
+        screen.blit(label, (rect.x + 7, rect.y + 2))
 
-                        current_flag_surf = get_flag_surface(f.value, self.flag_sprite_sheet)
-                        if current_flag_surf:
-                            screen.blit(current_flag_surf, (lookup_icon_rect.right + 5, f.rect.y - 14))
-                    else:
-                        l_surf = self.small_font.render(f.label, True, self.theme.text_color)
-                        screen.blit(l_surf, (f.rect.x, f.rect.y-14))
+        color = theme.text_color
+        right = rect.right - 7
+        if field is self.fields[0][0]:
+            if self.is_dupe(field.value):
+                color = theme.dupe_color
+            elif field.value and field.active:
+                color = theme.typing_color
+            icon_active = self.main_grid_active and self.active_pos == [0, 1]
+            icon = self.small_font.render("󰍉", True, theme.highlight_color if icon_active else theme.muted_color)
+            icon_rect = icon.get_rect(center=(rect.right - 13, rect.centery))
+            screen.blit(icon, icon_rect)
+            if icon_active:
+                pygame.draw.rect(screen, theme.highlight_color, (rect.right - 25, rect.y + 5, 22, 24), 1, border_radius=4)
+            right = rect.right - 28
+            flag = get_flag_surface(field.value, self.flag_sprite_sheet)
+            if flag:
+                screen.blit(flag, (rect.x + 13 + label.get_width(), rect.y + 1))
+        elif field is self.fields[0][2]:
+            band = get_band_from_freq(field.value)
+            if band != "N/A":
+                surf = hud.font.render(band, True, theme.text_color)
+                screen.blit(surf, (right - surf.get_width(), rect.y + 2))
 
-                    # 2. Draw field boxes and values
-                    b_color = self.theme.highlight_color if f.active else self.theme.box_color
-                    pygame.draw.rect(screen, b_color, f.rect, 2, border_radius=3)
-                    
-                    final_color = self.theme.text_color
-                    if f.label == get_string(self.lang, "callsign"):
-                        if f.value and f.value.upper() in self.callsign_cache:
-                            final_color = self.theme.dupe_color
-                        elif f.value and f.active:
-                            final_color = self.theme.typing_color
-                    
-                    v_surf = self.font.render(f.value, True, final_color)
-                    
-                    text_render_rect = f.rect.inflate(-10, 0)
-                    text_y = f.rect.centery - v_surf.get_height() // 2
+        # Long values are cut off on the left, so the end being typed stays visible
+        value = self.font.render(field.value, True, color)
+        left, top, width = rect.x + 7, rect.bottom - value.get_height(), right - rect.x - 7
+        skip = max(0, value.get_width() - width)
+        screen.blit(value, (left, top), (skip, 0, width, value.get_height()))
+        if field.active:
+            x = left + value.get_width() - skip + 1
+            pygame.draw.line(screen, theme.text_color, (x, rect.y + 16), (x, rect.bottom - 5))
 
-                    if v_surf.get_width() > text_render_rect.width:
-                        x_offset = text_render_rect.width - v_surf.get_width()
-                        screen.set_clip(text_render_rect)
-                        screen.blit(v_surf, (text_render_rect.x + x_offset, text_y))
-                        screen.set_clip(None)
-                        cursor_x = text_render_rect.right
-                    else:
-                        screen.blit(v_surf, (text_render_rect.x, text_y))
-                        cursor_x = text_render_rect.x + v_surf.get_width()
+    def _draw_last_qso(self, screen):
+        today = self.qsos_per_day.get(datetime.now(timezone.utc).strftime("%Y%m%d"), 0)
+        lines = [f"{get_string(self.lang, 'today')}: {today} QSOs"]
+        if self.last_qso:
+            qso = self.last_qso
+            time_on = qso.get("TIME_ON", "")
+            parts = (qso.get("CALL"), qso.get("BAND"), mode_name(qso), f"{time_on[:2]}:{time_on[2:4]}")
+            lines.insert(0, f"{get_string(self.lang, 'last_qso')}: " + "  ".join(p for p in parts if p))
+        for i, line in enumerate(lines):
+            surf = hud.font.render(line, True, self.theme.muted_color)
+            screen.blit(surf, (15, 101 + i * 15), (0, 0, 297, 20))
 
-                    if f.active and self.cursor_timer % 60 < 30:
-                        pygame.draw.line(screen, self.theme.text_color, (cursor_x, f.rect.y + 5), (cursor_x, f.rect.bottom - 5), 2)
+    def _draw_bottom(self, screen):
+        theme = self.theme
+        for i, rect in enumerate(self.bottom_nav):
+            hud.draw_card(screen, theme, rect, not self.main_grid_active and self.bottom_focus == i)
+        text = self.qso_datetime.strftime("%Y-%m-%d  %H:%M UTC") if self.qso_datetime else ""
+        clock_color = theme.highlight_color if self.is_auto_time else theme.muted_color
+        for rect, font, text, color in (
+            (self.bottom_nav[0], self.small_font, text, theme.text_color),
+            (self.bottom_nav[1], self.font, "◷", clock_color),
+            (self.bottom_nav[2], self.font, "≡", theme.text_color),
+        ):
+            surf = font.render(text, True, color)
+            x = rect.x + 7 if rect is self.bottom_nav[0] else rect.centerx - surf.get_width() // 2
+            screen.blit(surf, (x, rect.centery - surf.get_height() // 2))
 
-        
-        time_b_color = self.theme.highlight_color if not self.main_grid_active and self.bottom_focus==0 else self.theme.box_color
-        auto_b_color = self.theme.highlight_color if not self.main_grid_active and self.bottom_focus==1 else self.theme.box_color
-        menu_b_color = self.theme.highlight_color if not self.main_grid_active and self.bottom_focus==2 else self.theme.box_color
-        pygame.draw.rect(screen, time_b_color, self.bottom_nav[0], 2, border_radius=3)
-        pygame.draw.rect(screen, auto_b_color, self.bottom_nav[1], 2, border_radius=3)
-        pygame.draw.rect(screen, menu_b_color, self.bottom_nav[2], 2, border_radius=3)
-        time_str = self.qso_datetime.strftime("%Y-%m-%d %H:%M:%S UTC") if isinstance(self.qso_datetime, datetime) else "AUTO"
-        time_surf = self.small_font.render(time_str, True, self.theme.text_color); screen.blit(time_surf, (self.bottom_nav[0].x+10, self.bottom_nav[0].centery - time_surf.get_height()//2))
-        
-        auto_icon_color = self.theme.highlight_color if self.is_auto_time else self.theme.text_color
-        auto_surf = self.font.render("◷", True, auto_icon_color)
-        screen.blit(auto_surf, (self.bottom_nav[1].centerx - auto_surf.get_width()//2, self.bottom_nav[1].centery - auto_surf.get_height()//2 - 2))
-        
-        menu_surf = self.font.render("≡", True, self.theme.text_color)
-        screen.blit(menu_surf, (self.bottom_nav[2].centerx - menu_surf.get_width()//2, self.bottom_nav[2].centery - menu_surf.get_height()//2))
+def step_datetime(dt, part, delta):
+    """Moves one part of a datetime, wrapping at its limits and keeping the date valid."""
+    if part == "hour": return dt.replace(hour=(dt.hour + delta) % 24)
+    if part == "minute": return dt.replace(minute=(dt.minute + delta) % 60)
+    if part == "day": return dt.replace(day=(dt.day - 1 + delta) % monthrange(dt.year, dt.month)[1] + 1)
+    year, month = dt.year, dt.month
+    if part == "year": year = max(1900, min(2100, year + delta))
+    else: month = (month - 1 + delta) % 12 + 1
+    return dt.replace(year=year, month=month, day=min(dt.day, monthrange(year, month)[1]))
 
 class DateSelector:
+    PARTS = ("year", "month", "day")
+
     def __init__(self, dt, font, small_font, theme):
         self.dt, self.font, self.small_font, self.theme = dt, font, small_font, theme
-        self.parts = [dt.year, dt.month, dt.day]
         self.active_part = 0
         self.rect = pygame.Rect(40, 40, 240, 80)
 
     def handle_event(self, event):
         if event.key == pygame.K_RIGHT: self.active_part = (self.active_part + 1) % 3
         elif event.key == pygame.K_LEFT: self.active_part = (self.active_part - 1 + 3) % 3
-        elif event.key == pygame.K_UP: self.parts[self.active_part] -= 1
-        elif event.key == pygame.K_DOWN: self.parts[self.active_part] += 1
-        self._update_dt()
+        elif event.key == pygame.K_UP: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], 1)
+        elif event.key == pygame.K_DOWN: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], -1)
         if event.key == pygame.K_RETURN: return self.dt
         if event.key == pygame.K_ESCAPE: return None
         return "active"
 
-    def _update_dt(self):
-        try: self.dt = self.dt.replace(year=self.parts[0], month=self.parts[1], day=self.parts[2])
-        except ValueError: pass
-        self.parts = [self.dt.year, self.dt.month, self.dt.day]
-
     def draw(self, screen):
         pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 1, border_radius=5)
         date_str = self.dt.strftime("%Y-%m-%d")
         date_surf = self.font.render(date_str, True, self.theme.text_color)
         screen.blit(date_surf, (self.rect.centerx - date_surf.get_width()//2, self.rect.centery - date_surf.get_height()//2))
@@ -331,30 +362,25 @@ class DateSelector:
         screen.blit(down_arrow, (x - down_arrow.get_width()//2, y + 25))
 
 class TimeEditor:
+    PARTS = ("hour", "minute", "year", "month", "day")
+
     def __init__(self, dt, font, small_font, theme):
         self.dt, self.font, self.small_font, self.theme = dt, font, small_font, theme
-        self.parts = [dt.hour, dt.minute, dt.year, dt.month, dt.day]
         self.active_part = 0
         self.rect = pygame.Rect(40, 30, 240, 110)
         
     def handle_event(self, event):
         if event.key == pygame.K_RIGHT: self.active_part = (self.active_part + 1) % 5
         elif event.key == pygame.K_LEFT: self.active_part = (self.active_part - 1 + 5) % 5
-        elif event.key == pygame.K_UP: self.parts[self.active_part] -= 1
-        elif event.key == pygame.K_DOWN: self.parts[self.active_part] += 1
-        self._update_dt()
+        elif event.key == pygame.K_UP: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], 1)
+        elif event.key == pygame.K_DOWN: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], -1)
         if event.key == pygame.K_RETURN: return self.dt
         if event.key == pygame.K_ESCAPE: return None
         return "active"
         
-    def _update_dt(self):
-        try: self.dt = self.dt.replace(hour=self.parts[0], minute=self.parts[1], year=self.parts[2], month=self.parts[3], day=self.parts[4])
-        except ValueError: pass
-        self.parts = [self.dt.hour, self.dt.minute, self.dt.year, self.dt.month, self.dt.day]
-        
     def draw(self, screen):
         pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 1, border_radius=5)
         time_str, date_str = self.dt.strftime("%H:%M"), self.dt.strftime("%Y-%m-%d")
         time_surf, date_surf = self.font.render(time_str, True, self.theme.text_color), self.font.render(date_str, True, self.theme.text_color)
         screen.blit(time_surf, (self.rect.centerx - time_surf.get_width()//2, self.rect.y + 15))
@@ -381,14 +407,15 @@ class ModeSelector:
             if self.items[self.active_index][0] == "category": self.active_index = min(len(self.items)-1, self.active_index+1)
         elif event.key == pygame.K_UP:
             self.active_index = max(0, self.active_index-1)
-            if self.items[self.active_index][0] == "category": self.active_index = max(0, self.active_index-1)
-        if self.active_index < self.scroll_offset: self.scroll_offset = self.active_index
+            if self.items[self.active_index][0] == "category": self.active_index = max(1, self.active_index-1)
+        if self.active_index == 1: self.scroll_offset = 0
+        elif self.active_index < self.scroll_offset: self.scroll_offset = self.active_index
         elif self.active_index >= self.scroll_offset+self.max_visible: self.scroll_offset = self.active_index-self.max_visible+1
         if event.key == pygame.K_RETURN and self.items[self.active_index][0] == "mode": return self.items[self.active_index][1]
         return "active"
         
     def draw(self, screen):
-        pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5); pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5); pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 1, border_radius=5)
         y = self.rect.y + 10
         for i, (typ, name) in enumerate(self.items[self.scroll_offset:self.scroll_offset+self.max_visible]):
             idx = self.scroll_offset+i
@@ -396,9 +423,9 @@ class ModeSelector:
             else: color = self.theme.highlight_color if idx == self.active_index else self.theme.text_color; surf = self.font.render(name, True, color); screen.blit(surf, (self.rect.x+20, y))
             y += 20
         if len(self.items) > self.max_visible:
-            track_h = self.rect.height-10; track = pygame.Rect(self.rect.right-12, self.rect.top+5, 7, track_h); pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
+            track_h = self.rect.height-10; track = pygame.Rect(self.rect.right-4, self.rect.top+5, 4, track_h); pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
             handle_h = max(10, track_h*(self.max_visible/len(self.items))); scroll_perc = self.scroll_offset/(len(self.items)-self.max_visible)
-            handle_y = track.y+(track_h-handle_h)*scroll_perc; handle = pygame.Rect(track.x, handle_y, 7, handle_h); pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
+            handle_y = track.y+(track_h-handle_h)*scroll_perc; handle = pygame.Rect(track.x, handle_y, track.width, handle_h); pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
 
 class MenuBase:
     def __init__(self, font, small_font, theme, lang, title, items, flag_sprite_sheet=None):
@@ -411,7 +438,7 @@ class MenuBase:
         self.flag_sprite_sheet = flag_sprite_sheet
         self.active_index = 0
         self.scroll_offset = 0
-        self.max_visible = 3
+        self.max_visible = 5
 
     def handle_event(self, event):
         if event.key == pygame.K_ESCAPE:
@@ -431,38 +458,18 @@ class MenuBase:
         return "active"
 
     def draw(self, screen):
-        screen.fill(self.theme.bg_color)
-        title_surf = self.font.render(self.title, True, self.theme.text_color)
-        screen.blit(title_surf, (screen.get_width() // 2 - title_surf.get_width() // 2, 10))
-        y = 40
+        hud.draw_header(screen, self.theme, self.title, self.small_font)
         for i, item in enumerate(self.items[self.scroll_offset:self.scroll_offset + self.max_visible]):
-            idx = self.scroll_offset + i
-            color = self.theme.highlight_color if idx == self.active_index else self.theme.box_color
-            box_rect = pygame.Rect(40, y, 240, 35)
-            pygame.draw.rect(screen, color, box_rect, 2, border_radius=5)
-
-            label_x = box_rect.x + 10
-            if "icon" in item:
-                icon_surf = self.font.render(item["icon"], True, color)
-                screen.blit(icon_surf, (box_rect.x + 10, box_rect.centery - icon_surf.get_height() // 2))
-                label_x = box_rect.x + 40
-            
-            if item.get("flag") and self.flag_sprite_sheet:
-                pass
-
-            label_surf = self.font.render(item["label"], True, self.theme.text_color)
-            screen.blit(label_surf, (label_x, box_rect.centery - label_surf.get_height() // 2))
-            y += 40
-
-        if len(self.items) > self.max_visible:
-            track_h = self.max_visible * 40 - 5
-            track = pygame.Rect(290, 40, 7, track_h)
-            pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
-            handle_h = max(10, track_h * (self.max_visible / len(self.items)))
-            scroll_perc = self.scroll_offset / (len(self.items) - self.max_visible) if len(self.items) > self.max_visible else 0
-            handle_y = track.y + (track_h - handle_h) * scroll_perc
-            handle = pygame.Rect(track.x, handle_y, 7, handle_h)
-            pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
+            active = self.scroll_offset + i == self.active_index
+            rect = pygame.Rect(8, HEADER_HEIGHT + 3 + i * 29, 304, 27)
+            if active:
+                pygame.draw.rect(screen, self.theme.card_color, rect, border_radius=4)
+                pygame.draw.rect(screen, self.theme.highlight_color, (rect.x, rect.y + 5, 3, rect.height - 10), border_radius=1)
+            color = self.theme.highlight_color if active else self.theme.muted_color
+            icon = self.font.render(item["icon"], True, color)
+            screen.blit(icon, icon.get_rect(center=(rect.x + 24, rect.centery)))
+            label = self.small_font.render(item["label"], True, self.theme.text_color)
+            screen.blit(label, (rect.x + 44, rect.centery - label.get_height() // 2))
 
 
 class SettingsMenu(MenuBase):
@@ -485,7 +492,6 @@ class TextInputPopup:
         self.text = str(initial_text) if initial_text else ""
         self.title = title
         self.rect = pygame.Rect(10, 35, 300, 100)
-        self.cursor_timer = 0
         
     def handle_event(self, event):
         if event.key == pygame.K_RETURN:
@@ -499,16 +505,14 @@ class TextInputPopup:
         return None
 
     def draw(self, screen):
-        self.cursor_timer += 1
         pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 1, border_radius=5)
         
         title_surf = self.small_font.render(self.title, True, self.theme.text_color)
         screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 10))
         
         text_rect = pygame.Rect(self.rect.x + 10, self.rect.y + 40, self.rect.width - 20, 30)
-        pygame.draw.rect(screen, self.theme.box_color, text_rect, border_radius=3)
-        pygame.draw.rect(screen, self.theme.highlight_color, text_rect, 2, border_radius=3)
+        hud.draw_card(screen, self.theme, text_rect, active=True)
         
         text_surf = self.small_font.render(self.text, True, self.theme.text_color)
         
@@ -524,8 +528,7 @@ class TextInputPopup:
             screen.blit(text_surf, (text_render_rect.x, text_rect.y + (text_rect.height - text_surf.get_height()) // 2))
             cursor_x = text_render_rect.x + text_surf.get_width()
             
-        if self.cursor_timer % 60 < 30:
-            pygame.draw.line(screen, self.theme.text_color, (cursor_x, text_rect.y + 5), (cursor_x, text_rect.bottom - 5), 2)
+        pygame.draw.line(screen, self.theme.text_color, (cursor_x, text_rect.y + 5), (cursor_x, text_rect.bottom - 5), 2)
 
 class SettingsScreenBase:
     def __init__(self, user_config, font, small_font, title, settings, buttons=None, flag_sprite_sheet=None, theme=None):
@@ -542,17 +545,19 @@ class SettingsScreenBase:
         self.focus_on_buttons = False
         self.edit_mode = False
         self.scroll_offset = 0
-        self.max_visible_items = 4
-        self.row_start_offset = 35
+        self.max_visible_items = 5
+        self.row_start_offset = 14
         self.row_step = 28
         self.button_height = 30
         self.button_bottom_margin = 40
         self.rect = pygame.Rect(10, 10, 300, 150)
         self.popup = None
-        self.cursor_timer = 0
-        
+
+    def values(self):
+        return {s["key"]: s["value"] for s in self.settings}
+
     def handle_event(self, event):
-        if getattr(self, 'popup', None) is not None:
+        if self.popup is not None:
             res = self.popup.handle_event(event)
             if res is not None:
                 if res != "cancel":
@@ -561,7 +566,7 @@ class SettingsScreenBase:
             return "active"
 
         if event.key == pygame.K_ESCAPE: 
-            return {s["key"]: s["value"] for s in self.settings}
+            return self.values()
         
         if self.edit_mode:
             setting = self.settings[self.active_setting]
@@ -611,9 +616,9 @@ class SettingsScreenBase:
                                 if s["key"].startswith("lang_") and s["key"] != setting["key"]:
                                     s["value"] = "0"
                 elif setting["type"] == "options":
-                    current_index = setting["options"].index(setting["value"])
-                    next_index = (current_index + 1) % len(setting["options"])
-                    setting["value"] = setting["options"][next_index]
+                    options = setting["options"]
+                    current_index = options.index(setting["value"]) if setting["value"] in options else -1
+                    setting["value"] = options[(current_index + 1) % len(options)]
                 elif setting["type"] == "path":
                     self.popup = TextInputPopup(self.font, self.small_font, self.theme, setting["value"], setting["label"])
                 else:
@@ -627,16 +632,14 @@ class SettingsScreenBase:
         return "active"
         
     def draw(self, screen):
-        self.cursor_timer += 1
-        screen.fill(self.theme.bg_color)
-        title_surf = self.font.render(self.title, True, self.theme.text_color)
-        screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
-        
+        hud.draw_header(screen, self.theme, self.title, self.small_font)
+
         y = self.rect.y + self.row_start_offset
         for i, setting in enumerate(self.settings[self.scroll_offset:self.scroll_offset+self.max_visible_items]):
             actual_index = self.scroll_offset + i
-            color = self.theme.highlight_color if actual_index == self.active_setting and not self.focus_on_buttons else self.theme.box_color
-            
+            is_active_setting = actual_index == self.active_setting and not self.focus_on_buttons
+            color = self.theme.highlight_color if is_active_setting else self.theme.muted_color
+
             label_x = self.rect.x + 10
             
             if setting.get("flag_call") and self.flag_sprite_sheet:
@@ -649,29 +652,24 @@ class SettingsScreenBase:
             label_y = y + (24 - label_surf.get_height()) // 2
             screen.blit(label_surf, (label_x, label_y))
             
-            value_x_pos = self.rect.x + 105
-            value_width = self.rect.width - 125
-            if len(self.settings) > self.max_visible_items:
-                value_width = self.rect.width - 135
+            value_x_pos = self.rect.x + 130
+            value_width = self.rect.width - 140
 
             if setting["type"] == "checkbox":
                 cb_surf = self.font.render("☑" if setting["value"] == "1" else "☐", True, self.theme.text_color)
-                screen.blit(cb_surf, (self.rect.centerx - cb_surf.get_width()//2, y))
+                screen.blit(cb_surf, (self.rect.right - 24 - cb_surf.get_width(), y))
             elif setting["type"] == "options":
                 value_rect = pygame.Rect(value_x_pos, y, value_width, 24)
-                border_color = self.theme.highlight_color if actual_index == self.active_setting else color
-                pygame.draw.rect(screen, border_color, value_rect, 2, border_radius=3)
+                hud.draw_card(screen, self.theme, value_rect, is_active_setting)
                 
-                value_surf = self.small_font.render(str(setting["value"]), True, self.theme.text_color)
+                value_surf = self.small_font.render(setting.get("option_labels", {}).get(setting["value"], setting["value"]), True, self.theme.text_color)
                 text_y = value_rect.y + (value_rect.height - value_surf.get_height()) // 2
                 screen.blit(value_surf, (value_rect.x + 5, text_y))
             else:
                 value_rect = pygame.Rect(value_x_pos, y, value_width, 24)
-                is_active_setting = actual_index == self.active_setting and not self.focus_on_buttons
                 is_editing = is_active_setting and self.edit_mode
 
-                border_color = self.theme.highlight_color if is_active_setting else self.theme.box_color
-                pygame.draw.rect(screen, border_color, value_rect, 2, border_radius=3)
+                hud.draw_card(screen, self.theme, value_rect, is_active_setting)
                 
                 display_value = str(setting["value"])
                 if setting["type"] == "password" and not is_editing:
@@ -703,7 +701,7 @@ class SettingsScreenBase:
                     screen.blit(value_surf, (text_render_rect.x, text_y))
                     cursor_x = text_render_rect.x + value_surf.get_width()
 
-                if is_editing and self.cursor_timer % 60 < 30:
+                if is_editing:
                     pygame.draw.line(screen, self.theme.text_color, (cursor_x, value_rect.y + 5), (cursor_x, value_rect.bottom - 5), 2)
             
             y += self.row_step
@@ -713,23 +711,24 @@ class SettingsScreenBase:
             button_width = (self.rect.width - (len(self.buttons) + 1) * 10) / len(self.buttons)
             for i, button in enumerate(self.buttons):
                 button_rect = pygame.Rect(self.rect.x + 10 + i * (button_width + 10), button_y, button_width, self.button_height)
-                color = self.theme.highlight_color if i == self.active_button and self.focus_on_buttons else self.theme.box_color
-                pygame.draw.rect(screen, color, button_rect, 2, border_radius=5)
+                active = i == self.active_button and self.focus_on_buttons
+                color = self.theme.highlight_color if active else self.theme.text_color
+                hud.draw_card(screen, self.theme, button_rect, active)
                 label_surf = self.small_font.render(button["label"], True, color)
                 screen.blit(label_surf, (button_rect.centerx - label_surf.get_width()//2, button_rect.centery - label_surf.get_height()//2))
 
         if len(self.settings) > self.max_visible_items:
-            track_top = self.rect.y + self.row_start_offset if self.buttons else self.rect.top + 25
-            track_h = self.max_visible_items * self.row_step - 2 if self.buttons else self.rect.height - 30
-            track = pygame.Rect(self.rect.right-12, track_top, 7, track_h)
+            track_top = self.rect.y + self.row_start_offset
+            track_h = self.max_visible_items * self.row_step - 4
+            track = pygame.Rect(self.rect.right-4, track_top, 4, track_h)
             pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
             handle_h = max(10, track_h*(self.max_visible_items/len(self.settings)))
             scroll_perc = self.scroll_offset/(len(self.settings)-self.max_visible_items) if len(self.settings) > self.max_visible_items else 0
             handle_y = track.y+(track_h-handle_h)*scroll_perc
-            handle = pygame.Rect(track.x, handle_y, 7, handle_h)
+            handle = pygame.Rect(track.x, handle_y, track.width, handle_h)
             pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
             
-        if getattr(self, 'popup', None) is not None:
+        if self.popup is not None:
             self.popup.draw(screen)
 
 class LogSettingsScreen(SettingsScreenBase):
@@ -769,6 +768,9 @@ class ThemeSettingsScreen(SettingsScreenBase):
     def __init__(self, user_config, font, small_font, theme):
         lang = user_config.get("language", "en")
         settings = [
+            {"key": "display_off", "label": get_string(lang, "display_off"), "value": user_config.get("display_off", "60"), "type": "options",
+             "options": ["30", "60", "120", "300", "0"],
+             "option_labels": {"30": "30 s", "60": "1 min", "120": "2 min", "300": "5 min", "0": get_string(lang, "never")}},
             {"key": "theme_bg", "label": get_string(lang, "theme_bg_color"), "value": user_config.get("theme_bg", "20,20,30"), "type": "text"},
             {"key": "theme_text", "label": get_string(lang, "theme_text_color"), "value": user_config.get("theme_text", "200,200,200"), "type": "text"},
             {"key": "theme_box", "label": get_string(lang, "theme_box_color"), "value": user_config.get("theme_box", "100,100,120"), "type": "text"},
@@ -843,12 +845,10 @@ class AdditionalInfoScreen:
         return "active"
         
     def draw(self, screen):
-        screen.fill(self.theme.bg_color)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
-        title_surf = self.font.render(get_string(self.lang, "about"), True, self.theme.text_color); screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
+        hud.draw_header(screen, self.theme, get_string(self.lang, "about"), self.small_font)
         
         info = [
-            "Cardputer HamLog v0.1",
+            f"Cardputer HamLog v{VERSION}",
             "A minimalist logger for",
             "SOTA/POTA and portable ops.",
             "",
@@ -894,21 +894,15 @@ class BandDistributionScreen:
         ]
 
     def load_and_process_log(self, log_file):
-        if not os.path.exists(log_file): return
-        with open(log_file, 'r') as f:
-            lines = f.readlines()
-        
         bands = {}
-        for line in lines:
-            if "<BAND:" in line:
-                try:
-                    band_part = line.split("<BAND:")[1]
-                    band = band_part.split(">")[1].split("<")[0]
-                    bands[band] = bands.get(band, 0) + 1
-                except IndexError:
-                    continue
-        
-        self.band_data = dict(sorted(bands.items()))
+        for record in load_records(log_file):
+            band = record.fields.get("BAND", "").lower()
+            if band:
+                bands[band] = bands.get(band, 0) + 1
+
+        # Sort by frequency, unknown bands last
+        order = {name: i for i, (name, _, _) in enumerate(BANDS)}
+        self.band_data = dict(sorted(bands.items(), key=lambda item: (order.get(item[0], len(order)), item[0])))
 
     def handle_event(self, event):
         if event.key == pygame.K_ESCAPE or event.key == pygame.K_RETURN:
@@ -916,28 +910,25 @@ class BandDistributionScreen:
         return "active"
 
     def draw(self, screen):
-        screen.fill(self.theme.bg_color)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
-        title_surf = self.font.render(get_string(self.lang, "band_distribution"), True, self.theme.text_color)
-        screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
+        hud.draw_header(screen, self.theme, get_string(self.lang, "band_distribution"), self.small_font)
 
         if not self.band_data:
-            no_data_surf = self.small_font.render("No QSOs", True, self.theme.text_color)
+            no_data_surf = self.small_font.render(get_string(self.lang, "no_qsos_logged"), True, self.theme.text_color)
             screen.blit(no_data_surf, (self.rect.centerx - no_data_surf.get_width()//2, self.rect.centery))
             return
 
         max_qso = max(self.band_data.values()) if self.band_data else 1
         
-        chart_rect = pygame.Rect(self.rect.x + 10, self.rect.y + 40, self.rect.width - 20, self.rect.height - 50)
+        chart_rect = pygame.Rect(self.rect.x + 10, self.rect.y + 16, self.rect.width - 20, self.rect.height - 18)
         
         num_bands = len(self.band_data)
         if num_bands == 0: return
 
         total_bar_height = chart_rect.height / num_bands
         bar_height = total_bar_height * 0.7
-        bar_spacing = total_bar_height * 0.3
 
-        label_area_width = 40
+        label_area_width = 44
+        font = self.small_font if total_bar_height >= 18 else hud.font
         bar_area_x = chart_rect.x + label_area_width
         max_bar_width = chart_rect.width - label_area_width - 25
 
@@ -945,7 +936,7 @@ class BandDistributionScreen:
         color_index = 0
 
         for band, count in self.band_data.items():
-            label_surf = self.small_font.render(band, True, self.theme.text_color)
+            label_surf = font.render(band, True, self.theme.text_color)
             label_y = y + (bar_height - label_surf.get_height()) / 2
             screen.blit(label_surf, (chart_rect.x, label_y))
 
@@ -954,7 +945,7 @@ class BandDistributionScreen:
             current_color = self.colors[color_index % len(self.colors)]
             pygame.draw.rect(screen, current_color, bar_rect, border_radius=2)
             
-            count_surf = self.small_font.render(str(count), True, self.theme.text_color)
+            count_surf = font.render(str(count), True, self.theme.text_color)
             count_y = y + (bar_height - count_surf.get_height()) / 2
             screen.blit(count_surf, (bar_area_x + bar_width + 5, count_y))
 
@@ -994,7 +985,7 @@ class QSOEditorScreen(SettingsScreenBase):
             {
                 "key": key,
                 "label": get_string(lang, label_key),
-                "value": str(qso_data.get(key, "")),
+                "value": mode_name(qso_data) if key == "MODE" else str(qso_data.get(key, "")),
                 "type": field_type,
             }
             for key, label_key, field_type in _QSO_CORE_FIELDS
@@ -1024,11 +1015,15 @@ class QSOEditorScreen(SettingsScreenBase):
             buttons=buttons,
             theme=theme,
         )
-        self.max_visible_items = 3
-        self.row_start_offset = 30
+        self.max_visible_items = 4
         self.row_step = 26
         self.button_height = 24
         self.button_bottom_margin = 30
+
+    def _focus_setting(self, key):
+        self.focus_on_buttons = False
+        self.active_setting = next(i for i, s in enumerate(self.settings) if s["key"] == key)
+        self.scroll_offset = min(self.active_setting, max(0, len(self.settings) - self.max_visible_items))
 
     def handle_event(self, event):
         if self.mode_selector is not None:
@@ -1065,6 +1060,23 @@ class QSOEditorScreen(SettingsScreenBase):
             for s in self.settings:
                 merged[s["key"]] = str(s["value"]).strip()
 
+            if merged["MODE"] != mode_name(self.original_qso):
+                merged.update(mode_fields(merged["MODE"]))
+            else:
+                merged["MODE"] = self.original_qso.get("MODE", "")
+                merged = normalize_mode(merged)
+
+            merged["QSO_DATE"] = merged["QSO_DATE"].replace("-", "")
+            merged["TIME_ON"] = merged["TIME_ON"].replace(":", "")
+            for key, formats in (("QSO_DATE", {8: "%Y%m%d"}), ("TIME_ON", {4: "%H%M", 6: "%H%M%S"})):
+                if merged[key] == self.original_qso.get(key, ""):
+                    continue
+                try:
+                    datetime.strptime(merged[key], formats[len(merged[key])])
+                except (KeyError, ValueError):
+                    self._focus_setting(key)
+                    return {"action": "invalid_date_time"}
+
             call = str(merged.get("CALL", "")).strip().upper()
             merged["CALL"] = call if call else str(self.original_qso.get("CALL", "")).strip().upper()
 
@@ -1095,9 +1107,7 @@ class LogViewer:
         self.flag_sprite_sheet = flag_sprite_sheet
         self.rect = pygame.Rect(10, 10, 300, 150)
         self.log_file = log_file
-        self.log_entries = []
-        self.parsed_data = []
-        self.record_line_indices = []
+        self.records = []
         self.active_index = 0
         self.scroll_offset = 0
         self.detail_scroll_offset = 0
@@ -1108,58 +1118,47 @@ class LogViewer:
         self.confirm_button_index = 0
         self.editor = None
         self.log_changed = False
+        self.message = None  # language key of a message for the user
         self.load_log(log_file)
-
-    @staticmethod
-    def parse_line(line):
-        data = {}
-        parts = line.split("<")
-        for p in parts[1:]:
-            if ":" in p:
-                tag, rest = p.split(":", 1)
-                if ">" in rest:
-                    end_tag_pos = rest.find(">")
-                    val = rest[end_tag_pos+1:].split("<")[0].strip()
-                    data[tag] = val
-        return data
 
     def load_log(self, log_file):
         self.log_file = log_file
-        self.log_entries = []
-        self.parsed_data = []
-        self.record_line_indices = []
+        # Newest first
+        self.records = [r for r in reversed(load_records(log_file)) if "CALL" in r.fields]
 
-        if log_file and os.path.exists(log_file):
-            with open(log_file, 'r', encoding='utf-8', errors='replace') as f:
-                lines = f.readlines()
-            temp_entries = []
-            for line_idx, line in enumerate(lines):
-                if "<CALL:" in line:
-                    temp_entries.append((line_idx, line.strip()))
-
-            for line_idx, entry in reversed(temp_entries):
-                self.record_line_indices.append(line_idx)
-                self.log_entries.append(entry)
-                self.parsed_data.append(self.parse_line(entry))
-
-        if not self.log_entries:
+        if not self.records:
             self.active_index = 0
             self.scroll_offset = 0
         else:
-            self.active_index = max(0, min(self.active_index, len(self.log_entries) - 1))
-            max_scroll = max(0, len(self.log_entries) - self.max_visible_items)
+            self.active_index = max(0, min(self.active_index, len(self.records) - 1))
+            max_scroll = max(0, len(self.records) - self.max_visible_items)
             self.scroll_offset = max(0, min(self.scroll_offset, max_scroll))
             if self.active_index < self.scroll_offset:
                 self.scroll_offset = self.active_index
             elif self.active_index >= self.scroll_offset + self.max_visible_items:
                 self.scroll_offset = self.active_index - self.max_visible_items + 1
 
+    def _change_record(self, change, *args, **kwargs):
+        """Runs an update or delete on the selected record. Returns False if it failed."""
+        try:
+            changed = change(self.log_file, self.records[self.active_index], *args, **kwargs)
+        except OSError as e:
+            print(f"Could not write {self.log_file}: {e}")
+            changed = False
+        if not changed:
+            self.message = "write_failed"
+            return False
+        self.log_changed = True
+        self.load_log(self.log_file)
+        self.selected_qso = None
+        self.detail_scroll_offset = 0
+        return True
+
     def _draw_button_pair(self, screen, specs, active_idx):
         for i, (rect, label, active_color) in enumerate(specs):
             is_active = i == active_idx
             color = active_color if is_active else self.theme.box_color
-            pygame.draw.rect(screen, self.theme.detail_bg_color, rect, border_radius=4)
-            pygame.draw.rect(screen, color, rect, 2 if is_active else 1, border_radius=4)
+            hud.draw_card(screen, self.theme, rect, is_active, active_color)
             surf = self.small_font.render(label, True, color if is_active else self.theme.text_color)
             screen.blit(surf, (rect.centerx - surf.get_width() // 2, rect.centery - surf.get_height() // 2))
 
@@ -1167,18 +1166,13 @@ class LogViewer:
         if self.editor is not None:
             res = self.editor.handle_event(event)
             if isinstance(res, dict):
-                if res.get("action") == "save":
-                    line_idx = self.record_line_indices[self.active_index]
-                    update_qso_record(
-                        self.log_file,
-                        line_idx,
-                        res["data"],
-                        auto_band=res.get("auto_band", True),
-                    )
-                    self.log_changed = True
-                    self.load_log(self.log_file)
-                    self.selected_qso = None
-                    self.detail_scroll_offset = 0
+                if res["action"] == "invalid_date_time":
+                    self.message = res["action"]
+                    return "active"
+                if res["action"] == "save" and not self._change_record(
+                    update_qso_record, res["data"], auto_band=res["auto_band"]
+                ):
+                    return "active"  # keep the edited values
                 self.editor = None
             return "active"
 
@@ -1188,13 +1182,8 @@ class LogViewer:
             elif event.key == pygame.K_ESCAPE:
                 self.confirm_delete = False
             elif event.key == pygame.K_RETURN:
-                if self.confirm_button_index == 1 and self.log_entries:
-                    line_idx = self.record_line_indices[self.active_index]
-                    delete_qso_record(self.log_file, line_idx)
-                    self.log_changed = True
-                    self.load_log(self.log_file)
-                    self.selected_qso = None
-                    self.detail_scroll_offset = 0
+                if self.confirm_button_index == 1 and self.records:
+                    self._change_record(delete_qso_record)
                 self.confirm_delete = False
             return "active"
 
@@ -1220,13 +1209,13 @@ class LogViewer:
 
         if event.key == pygame.K_ESCAPE: return "close"
         if event.key == pygame.K_DOWN:
-            if self.log_entries:
-                self.active_index = min(len(self.log_entries) - 1, self.active_index + 1)
+            if self.records:
+                self.active_index = min(len(self.records) - 1, self.active_index + 1)
         elif event.key == pygame.K_UP:
             self.active_index = max(0, self.active_index - 1)
         elif event.key == pygame.K_RETURN:
-            if self.log_entries:
-                self.selected_qso = self.parsed_data[self.active_index]
+            if self.records:
+                self.selected_qso = self.records[self.active_index].fields
                 self.detail_scroll_offset = 0
                 self.detail_button_index = 0
         
@@ -1239,17 +1228,17 @@ class LogViewer:
             self.editor.draw(screen)
             return
 
-        screen.fill(self.theme.bg_color)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        title = f"{get_string(self.lang, 'view_log')} ({self.active_index + 1}/{len(self.records)})" if self.records else get_string(self.lang, "view_log")
+        hud.draw_header(screen, self.theme, title, self.small_font)
         
         if self.selected_qso is not None:
-            y = self.rect.y + 10
+            y = self.rect.y + 14
             qso = self.selected_qso
             callsign = qso.get('CALL', 'N/A')
             
             draw_callsign_and_flag(screen, self.font, callsign, self.theme.highlight_color, self.rect.centerx, y, self.flag_sprite_sheet)
 
-            y += 25
+            y += 28
             
             raw_date = qso.get('QSO_DATE', '')
             raw_time = qso.get('TIME_ON', '')
@@ -1260,12 +1249,12 @@ class LogViewer:
             details = [
                 f"{get_string(self.lang, 'date')}/{get_string(self.lang, 'time')}: {date_formatted} {time_formatted}",
                 f"Band: {qso.get('BAND', '')}  Freq: {qso.get('FREQ', '')} MHz",
-                f"{get_string(self.lang, 'mode')}: {qso.get('MODE', '')}",
+                f"{get_string(self.lang, 'mode')}: {mode_name(qso)}",
                 f"{get_string(self.lang, 'rst_s')}: {qso.get('RST_SENT', '')}  {get_string(self.lang, 'rst_r')}: {qso.get('RST_RCVD', '')}"
             ]
             
             for key, value in self.selected_qso.items():
-                if key not in ['CALL', 'QSO_DATE', 'TIME_ON', 'BAND', 'FREQ', 'MODE', 'RST_SENT', 'RST_RCVD'] and value:
+                if key not in ['CALL', 'QSO_DATE', 'TIME_ON', 'BAND', 'FREQ', 'MODE', 'SUBMODE', APP_MODE, 'RST_SENT', 'RST_RCVD'] and value:
                     label = get_string(self.lang, key)
                     details.append(f"{label}: {value}")
             
@@ -1274,7 +1263,7 @@ class LogViewer:
             
             visible_details = details[self.detail_scroll_offset:self.detail_scroll_offset + max_detail_visible]
             
-            pygame.draw.rect(screen, self.theme.detail_bg_color, (self.rect.x + 5, y - 5, self.rect.width - 20, len(visible_details) * 20 + 10), border_radius=5)
+            pygame.draw.rect(screen, self.theme.detail_bg_color, (self.rect.x + 5, y - 5, self.rect.width - 15, len(visible_details) * 20 + 10), border_radius=5)
             
             for d in visible_details:
                 surf = self.small_font.render(d, True, self.theme.text_color)
@@ -1283,15 +1272,15 @@ class LogViewer:
                 
             if len(details) > max_detail_visible:
                 track_h = len(visible_details) * 20
-                track = pygame.Rect(self.rect.right-12, self.rect.y + 35, 7, track_h)
+                track = pygame.Rect(self.rect.right-4, y - track_h, 4, track_h)
                 pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
                 handle_h = max(10, track_h*(max_detail_visible/len(details)))
                 scroll_perc = self.detail_scroll_offset/(len(details)-max_detail_visible)
                 handle_y = track.y+(track_h-handle_h)*scroll_perc
-                handle = pygame.Rect(track.x, handle_y, 7, handle_h)
+                handle = pygame.Rect(track.x, handle_y, track.width, handle_h)
                 pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
 
-            btn_y = self.rect.bottom - 34
+            btn_y = self.rect.bottom - 23
             action_buttons = [
                 (pygame.Rect(self.rect.x + 15, btn_y, 125, 26), get_string(self.lang, "edit"), self.theme.highlight_color),
                 (pygame.Rect(self.rect.x + 160, btn_y, 125, 26), get_string(self.lang, "delete"), DELETE_ACCENT_COLOR),
@@ -1301,7 +1290,7 @@ class LogViewer:
             if self.confirm_delete:
                 modal_rect = pygame.Rect(40, 42, 240, 86)
                 pygame.draw.rect(screen, self.theme.popup_bg_color, modal_rect, border_radius=6)
-                pygame.draw.rect(screen, DELETE_ACCENT_COLOR, modal_rect, 2, border_radius=6)
+                pygame.draw.rect(screen, DELETE_ACCENT_COLOR, modal_rect, 1, border_radius=6)
                 prompt = f"{get_string(self.lang, 'confirm_delete')} ({callsign})"
                 while self.small_font.size(prompt)[0] > modal_rect.width - 16 and len(prompt) > 4:
                     prompt = prompt[:-4] + "..."
@@ -1315,39 +1304,37 @@ class LogViewer:
                 self._draw_button_pair(screen, confirm_buttons, self.confirm_button_index)
             return
 
-        header_y = self.rect.y + 10
+        header_y = self.rect.y + 12
         col_x = [self.rect.x + 5, self.rect.x + 65, self.rect.x + 125, self.rect.x + 225]
         
         headers = [get_string(self.lang, "date"), get_string(self.lang, "time"), get_string(self.lang, "call"), get_string(self.lang, "mode")]
         for i, header in enumerate(headers):
-            header_surf = self.small_font.render(header, True, self.theme.log_header_color)
+            header_surf = hud.font.render(header, True, self.theme.log_header_color)
             screen.blit(header_surf, (col_x[i], header_y))
         
-        pygame.draw.line(screen, self.theme.scrollbar_handle_color, (self.rect.x, header_y + 18), (self.rect.right, header_y + 18), 1)
 
-        if not self.log_entries:
+        if not self.records:
             empty_surf = self.small_font.render(get_string(self.lang, "no_qsos_logged"), True, self.theme.text_color)
             screen.blit(empty_surf, (self.rect.centerx - empty_surf.get_width() // 2, self.rect.centery - empty_surf.get_height() // 2 + 8))
             return
 
         y = self.rect.y + 30
-        visible_entries = self.log_entries[self.scroll_offset:self.scroll_offset+self.max_visible_items]
-        for i, entry in enumerate(visible_entries):
-            idx = self.scroll_offset + i
+        last_visible = min(len(self.records), self.scroll_offset + self.max_visible_items) - 1
+        for idx in range(self.scroll_offset, last_visible + 1):
             color = self.theme.highlight_color if idx == self.active_index else self.theme.text_color
-            bg_color = self.theme.popup_bg_color if idx == self.active_index else None
+            bg_color = self.theme.card_color if idx == self.active_index else None
             
-            qso = self.parsed_data[idx]
+            qso = self.records[idx].fields
             raw_date = qso.get('QSO_DATE', '--------')
             raw_time = qso.get('TIME_ON', '----')
             call = qso.get('CALL', '')
-            mode = qso.get('MODE', '')
+            mode = mode_name(qso)
             
             date_formatted = f"{raw_date[4:6]}-{raw_date[6:]}" if len(raw_date) == 8 else raw_date
             time_formatted = f"{raw_time[:2]}:{raw_time[2:]}" if len(raw_time) == 4 else raw_time
             
             if bg_color:
-                pygame.draw.rect(screen, bg_color, (self.rect.x + 2, y - 2, self.rect.width - 4, 18), border_radius=3)
+                pygame.draw.rect(screen, bg_color, (self.rect.x, y - 1, self.rect.width - 8, 19), border_radius=3)
             
             max_mode_width = self.rect.right - col_x[3] - 15
             if self.small_font.size(mode)[0] > max_mode_width:
@@ -1366,15 +1353,12 @@ class LogViewer:
             screen.blit(call_surf, (col_x[2], y))
             screen.blit(mode_surf, (col_x[3], y))
             
-            if i < len(visible_entries) - 1:
-                 pygame.draw.line(screen, self.theme.separator_color, (self.rect.x + 5, y + 18), (self.rect.right - 15, y + 18), 1)
-
             y += 20
             
-        if len(self.log_entries) > self.max_visible_items:
-            track_h = self.rect.height-10; track = pygame.Rect(self.rect.right-12, self.rect.top+5, 7, track_h); pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
-            handle_h = max(10, track_h*(self.max_visible_items/len(self.log_entries))); scroll_perc = self.scroll_offset/(len(self.log_entries)-self.max_visible_items) if len(self.log_entries) > self.max_visible_items else 0
-            handle_y = track.y+(track_h-handle_h)*scroll_perc; handle = pygame.Rect(track.x, handle_y, 7, handle_h); pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
+        if len(self.records) > self.max_visible_items:
+            track_h = self.max_visible_items * 20; track = pygame.Rect(self.rect.right-4, self.rect.y + 29, 4, track_h); pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
+            handle_h = max(10, track_h*(self.max_visible_items/len(self.records))); scroll_perc = self.scroll_offset/(len(self.records)-self.max_visible_items) if len(self.records) > self.max_visible_items else 0
+            handle_y = track.y+(track_h-handle_h)*scroll_perc; handle = pygame.Rect(track.x, handle_y, track.width, handle_h); pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
 
 class LookupInfoScreen:
     def __init__(self, font, small_font, theme, callsign, lookup_data, lang="en"):
@@ -1396,7 +1380,7 @@ class LookupInfoScreen:
                     label = get_string(lang, key)
                     self.details.append(f"{label}: {value}")
 
-        self.max_visible_items = (self.rect.height - 40) // 20
+        self.max_visible_items = 7
 
     def handle_event(self, event):
         if event.key == pygame.K_ESCAPE or event.key == pygame.K_RETURN:
@@ -1409,14 +1393,9 @@ class LookupInfoScreen:
         return "active"
 
     def draw(self, screen):
-        screen.fill(self.theme.bg_color)
-        pygame.draw.rect(screen, self.theme.popup_border_color, self.rect, 2, border_radius=5)
+        hud.draw_header(screen, self.theme, f"{get_string(self.lang, 'lookup_title')}: {self.callsign}", self.small_font)
         
-        title = f"{get_string(self.lang, 'lookup_title')}: {self.callsign}"
-        title_surf = self.font.render(title, True, self.theme.text_color)
-        screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
-        
-        y = self.rect.y + 35
+        y = self.rect.y + 14
         visible_details = self.details[self.scroll_offset:self.scroll_offset + self.max_visible_items]
         
         for d in visible_details:
@@ -1426,10 +1405,10 @@ class LookupInfoScreen:
             
         if len(self.details) > self.max_visible_items:
             track_h = self.max_visible_items * 20
-            track = pygame.Rect(self.rect.right-12, self.rect.y + 35, 7, track_h)
+            track = pygame.Rect(self.rect.right-4, self.rect.y + 14, 4, track_h)
             pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
             handle_h = max(10, track_h*(self.max_visible_items/len(self.details)))
             scroll_perc = self.scroll_offset/(len(self.details)-self.max_visible_items)
             handle_y = track.y+(track_h-handle_h)*scroll_perc
-            handle = pygame.Rect(track.x, handle_y, 7, handle_h)
+            handle = pygame.Rect(track.x, handle_y, track.width, handle_h)
             pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)

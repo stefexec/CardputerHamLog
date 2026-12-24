@@ -1,6 +1,11 @@
 import urllib.request
 import json
 import xml.etree.ElementTree as ET
+from urllib.parse import quote
+
+from version import VERSION
+
+HEADERS = {'User-Agent': f'CardputerHamLog/{VERSION} (https://github.com/DN9GRK/CardputerHamLog)'}
 
 def lookup_callsign_hamdb(callsign):
     """
@@ -10,12 +15,12 @@ def lookup_callsign_hamdb(callsign):
     if not callsign:
         return None
     
-    url = f"https://api.hamdb.org/v1/{callsign}/json/cardputerhamlog"
+    url = f"https://api.hamdb.org/v1/{quote(callsign, safe='')}/json/cardputerhamlog"
     
     try:
         req = urllib.request.Request(
             url, 
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:
@@ -34,11 +39,11 @@ def _get_qrz_session_key(username, password):
     if not username or not password:
         return None, "Username or password not provided"
 
-    url = f"https://xmldata.qrz.com/xml/current/?username={username};password={password}"
+    url = f"https://xmldata.qrz.com/xml/current/?username={quote(username, safe='')};password={quote(password, safe='')}"
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:
@@ -57,6 +62,8 @@ def _get_qrz_session_key(username, password):
     
     return None, "Failed to connect to QRZ.com"
 
+_qrz_sessions = {}
+
 def lookup_callsign_qrz(callsign, username, password):
     """
     Looks up a callsign using the QRZ.com API.
@@ -65,21 +72,28 @@ def lookup_callsign_qrz(callsign, username, password):
     if not callsign:
         return None
 
-    session_key, error = _get_qrz_session_key(username, password)
-    
+    # Reuse the session, a login costs an extra request over Wi-Fi each time
+    account = (username, password)
+    reused = account in _qrz_sessions
+    if reused:
+        session_key, error = _qrz_sessions[account], None
+    else:
+        session_key, error = _get_qrz_session_key(username, password)
+
     if error:
         print(f"QRZ.com Auth Error: {error}")
         return None
     
     if not session_key:
         return None
+    _qrz_sessions[account] = session_key
 
-    url = f"https://xmldata.qrz.com/xml/current/?s={session_key};callsign={callsign}"
+    url = f"https://xmldata.qrz.com/xml/current/?s={session_key};callsign={quote(callsign, safe='')}"
 
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:
@@ -90,6 +104,10 @@ def lookup_callsign_qrz(callsign, username, password):
                 if session_node is not None:
                     error = session_node.findtext('{http://xmldata.qrz.com}Error')
                     if error:
+                        if "session" in error.lower():
+                            del _qrz_sessions[account]
+                            if reused:
+                                return lookup_callsign_qrz(callsign, username, password)
                         print(f"QRZ.com API Error: {error}")
                         return None
 

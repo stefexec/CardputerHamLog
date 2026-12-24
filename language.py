@@ -122,7 +122,18 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Callsign Info",
         "lookup_not_found": "Not found or error",
-        "fetching_info": "Fetching info..."
+        "fetching_info": "Fetching info...",
+
+        # Messages
+        "last_qso": "Last",
+        "today": "Today",
+        "display_off": "Display off",
+        "never": "Never",
+        "write_failed": "Could not save!",
+        "freq_out_of_band": "Freq not in a ham band",
+        "invalid_date_time": "Invalid date or time",
+        "export_no_qsos": "No QSOs on",
+        "export_done": "Exported",
     },
     "de": {
         "callsign": "Rufzeichen",
@@ -202,8 +213,8 @@ STRINGS = {
         # Export
         "export_settings_title": "⇱ Exportieren",
         "log_file": "Log-Datei",
-        "export_today": "Heute exportieren",
-        "export_by_date": "Nach Datum exportieren",
+        "export_today": "Heute",
+        "export_by_date": "Nach Datum",
         
         # About
         "about_title": "Über HamLog",
@@ -247,7 +258,18 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Rufzeichen Info",
         "lookup_not_found": "Nicht gefunden",
-        "fetching_info": "Lade Info..."
+        "fetching_info": "Lade Info...",
+
+        # Messages
+        "last_qso": "Letztes",
+        "today": "Heute",
+        "display_off": "Display aus",
+        "never": "Nie",
+        "write_failed": "Speichern fehlgeschlagen!",
+        "freq_out_of_band": "Frequenz in keinem Band",
+        "invalid_date_time": "Datum/Zeit ungültig",
+        "export_no_qsos": "Keine QSOs am",
+        "export_done": "Exportiert",
     },
     "zh-hans": {
         "callsign": "呼号",
@@ -340,7 +362,26 @@ STRINGS = {
         "lookup_auto": "自动",
         "lookup_title": "呼号信息",
         "lookup_not_found": "未找到或出错",
-        "fetching_info": "正在获取信息..."
+        "fetching_info": "正在获取信息...",
+
+        # Messages and log editor
+        "last_qso": "上次",
+        "today": "今天",
+        "display_off": "关闭屏幕",
+        "never": "从不",
+        "write_failed": "保存失败！",
+        "freq_out_of_band": "频率不在业余波段内",
+        "invalid_date_time": "日期或时间无效",
+        "export_no_qsos": "没有通联记录",
+        "export_done": "已导出",
+        "band": "波段",
+        "comment": "备注",
+        "edit": "编辑",
+        "delete": "删除",
+        "save": "保存",
+        "cancel": "取消",
+        "confirm_delete": "删除通联？",
+        "edit_qso": "编辑通联",
     },
     "nl": {
         "callsign": "Roepnaam",
@@ -420,8 +461,8 @@ STRINGS = {
         # Export
         "export_settings_title": "⇱ Exporteren",
         "log_file": "Logbestand",
-        "export_today": "Exporteer Vandaag",
-        "export_by_date": "Exporteer op Datum",
+        "export_today": "Vandaag",
+        "export_by_date": "Op datum",
         
         # About
         "about_title": "Over HamLog",
@@ -457,7 +498,26 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Roepnaam Info",
         "lookup_not_found": "Niet gevonden / fout",
-        "fetching_info": "Info ophalen..."
+        "fetching_info": "Info ophalen...",
+
+        # Messages and log editor
+        "last_qso": "Laatste",
+        "today": "Vandaag",
+        "display_off": "Scherm uit",
+        "never": "Nooit",
+        "write_failed": "Opslaan mislukt!",
+        "freq_out_of_band": "Frequentie buiten band",
+        "invalid_date_time": "Datum/tijd ongeldig",
+        "export_no_qsos": "Geen QSO's op",
+        "export_done": "Geëxporteerd",
+        "band": "Band",
+        "comment": "Notities",
+        "edit": "Bewerken",
+        "delete": "Wissen",
+        "save": "Opslaan",
+        "cancel": "Annuleren",
+        "confirm_delete": "QSO wissen?",
+        "edit_qso": "QSO bewerken",
     },
     "es": {
         "callsign": "Indicativo",
@@ -537,8 +597,8 @@ STRINGS = {
         # Export
         "export_settings_title": "⇱ Exportar",
         "log_file": "Archivo Log",
-        "export_today": "Exportar Hoy",
-        "export_by_date": "Exportar por Fecha",
+        "export_today": "Hoy",
+        "export_by_date": "Por fecha",
         
         # About
         "about_title": "Acerca de HamLog",
@@ -574,7 +634,26 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Info Indicativo",
         "lookup_not_found": "No encontrado / error",
-        "fetching_info": "Obteniendo info..."
+        "fetching_info": "Obteniendo info...",
+
+        # Messages and log editor
+        "last_qso": "Último",
+        "today": "Hoy",
+        "display_off": "Apagar pant.",
+        "never": "Nunca",
+        "write_failed": "¡Error al guardar!",
+        "freq_out_of_band": "Frecuencia fuera de banda",
+        "invalid_date_time": "Fecha/hora no válida",
+        "export_no_qsos": "Sin QSOs el",
+        "export_done": "Exportado",
+        "band": "Banda",
+        "comment": "Notas",
+        "edit": "Editar",
+        "delete": "Borrar",
+        "save": "Guardar",
+        "cancel": "Cancelar",
+        "confirm_delete": "¿Borrar QSO?",
+        "edit_qso": "Editar QSO",
     },
     "pt": {
         "callsign": "Indicativo",
@@ -654,8 +733,8 @@ STRINGS = {
         # Export
         "export_settings_title": "⇱ Exportar",
         "log_file": "Ficheiro de Log",
-        "export_today": "Exportar Hoje",
-        "export_by_date": "Exportar por Data",
+        "export_today": "Hoje",
+        "export_by_date": "Por data",
         
         # About
         "about_title": "Sobre o HamLog",
@@ -691,7 +770,26 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Informação do Indicativo",
         "lookup_not_found": "Não encontrado ou erro",
-        "fetching_info": "A obter informação..."
+        "fetching_info": "A obter informação...",
+
+        # Messages and log editor
+        "last_qso": "Último",
+        "today": "Hoje",
+        "display_off": "Desligar ecrã",
+        "never": "Nunca",
+        "write_failed": "Erro ao guardar!",
+        "freq_out_of_band": "Frequência fora da banda",
+        "invalid_date_time": "Data/hora inválida",
+        "export_no_qsos": "Sem QSOs em",
+        "export_done": "Exportado",
+        "band": "Banda",
+        "comment": "Notas",
+        "edit": "Editar",
+        "delete": "Apagar",
+        "save": "Guardar",
+        "cancel": "Cancelar",
+        "confirm_delete": "Apagar QSO?",
+        "edit_qso": "Editar QSO",
     },
     "it": {
         "callsign": "Nominativo",
@@ -808,7 +906,26 @@ STRINGS = {
         "lookup_auto": "Auto",
         "lookup_title": "Info Nominativo",
         "lookup_not_found": "Non trovato o errore",
-        "fetching_info": "Recupero info..."
+        "fetching_info": "Recupero info...",
+
+        # Messages and log editor
+        "last_qso": "Ultimo",
+        "today": "Oggi",
+        "display_off": "Spegni sch.",
+        "never": "Mai",
+        "write_failed": "Salvataggio fallito!",
+        "freq_out_of_band": "Frequenza fuori banda",
+        "invalid_date_time": "Data/ora non valida",
+        "export_no_qsos": "Nessun QSO il",
+        "export_done": "Esportato",
+        "band": "Banda",
+        "comment": "Note",
+        "edit": "Modifica",
+        "delete": "Elimina",
+        "save": "Salva",
+        "cancel": "Annulla",
+        "confirm_delete": "Eliminare QSO?",
+        "edit_qso": "Modifica QSO",
     }
 }
 

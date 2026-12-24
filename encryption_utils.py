@@ -1,6 +1,6 @@
-import os
-from cryptography.fernet import Fernet
-from paths import data_path
+from paths import data_path, write_atomic
+
+# cryptography is slow to load, so it is only imported when a password is used
 
 KEY_FILE = data_path("config", "secret.key")
 
@@ -8,10 +8,8 @@ def generate_key():
     """
     Generates a key and save it into a file
     """
-    os.makedirs(os.path.dirname(KEY_FILE), exist_ok=True)
-    key = Fernet.generate_key()
-    with open(KEY_FILE, "wb") as key_file:
-        key_file.write(key)
+    from cryptography.fernet import Fernet
+    write_atomic(KEY_FILE, Fernet.generate_key(), mode=0o600)
 
 def load_key():
     """
@@ -29,6 +27,7 @@ def encrypt_password(password):
     """
     Encrypts a password
     """
+    from cryptography.fernet import Fernet
     key = load_key()
     encoded_password = password.encode()
     f = Fernet(key)
@@ -39,6 +38,7 @@ def decrypt_password(encrypted_password):
     """
     Decrypts an encrypted password
     """
+    from cryptography.fernet import Fernet
     key = load_key()
     f = Fernet(key)
     decrypted_password = f.decrypt(encrypted_password.encode())
