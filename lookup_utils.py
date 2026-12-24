@@ -1,6 +1,11 @@
 import urllib.request
 import json
 import xml.etree.ElementTree as ET
+from urllib.parse import quote
+
+from version import VERSION
+
+HEADERS = {'User-Agent': f'CardputerHamLog/{VERSION} (https://github.com/DN9GRK/CardputerHamLog)'}
 
 def lookup_callsign_hamdb(callsign):
     """
@@ -10,12 +15,12 @@ def lookup_callsign_hamdb(callsign):
     if not callsign:
         return None
     
-    url = f"https://api.hamdb.org/v1/{callsign}/json/cardputerhamlog"
+    url = f"https://api.hamdb.org/v1/{quote(callsign, safe='')}/json/cardputerhamlog"
     
     try:
         req = urllib.request.Request(
             url, 
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:
@@ -34,11 +39,11 @@ def _get_qrz_session_key(username, password):
     if not username or not password:
         return None, "Username or password not provided"
 
-    url = f"https://xmldata.qrz.com/xml/current/?username={username};password={password}"
+    url = f"https://xmldata.qrz.com/xml/current/?username={quote(username, safe='')};password={quote(password, safe='')}"
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:
@@ -74,12 +79,12 @@ def lookup_callsign_qrz(callsign, username, password):
     if not session_key:
         return None
 
-    url = f"https://xmldata.qrz.com/xml/current/?s={session_key};callsign={callsign}"
+    url = f"https://xmldata.qrz.com/xml/current/?s={session_key};callsign={quote(callsign, safe='')}"
 
     try:
         req = urllib.request.Request(
             url,
-            headers={'User-Agent': 'CardputerHamLog/0.1 (https://github.com/DN9GRK/CardputerHamLog)'}
+            headers=HEADERS
         )
         with urllib.request.urlopen(req, timeout=5) as response:
             if response.status == 200:

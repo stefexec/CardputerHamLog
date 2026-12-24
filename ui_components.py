@@ -1,9 +1,22 @@
 import pygame
 import os
+from calendar import monthrange
 from flag_utils import get_flag_surface
 from language import get_string
-from logger import delete_qso_record, get_band_from_freq, update_qso_record
+from logger import (
+    APP_MODE,
+    BANDS,
+    delete_qso_record,
+    get_band_from_freq,
+    load_records,
+    mode_fields,
+    mode_name,
+    normalize_mode,
+    update_qso_record,
+    worked_key,
+)
 from datetime import datetime
+from version import VERSION
 
 def draw_callsign_and_flag(screen, font, callsign, color, center_x, y, flag_sprite_sheet):
     """Draws a callsign with its flag, centered horizontally."""
@@ -12,9 +25,7 @@ def draw_callsign_and_flag(screen, font, callsign, color, center_x, y, flag_spri
 
     callsign_surf = font.render(callsign, True, color)
     
-    flag_surf = None
-    if flag_sprite_sheet:
-        flag_surf = get_flag_surface(callsign, flag_sprite_sheet)
+    flag_surf = get_flag_surface(callsign, flag_sprite_sheet)
 
     total_width = callsign_surf.get_width()
     if flag_surf:
@@ -59,7 +70,7 @@ class MainScreen:
         self.fields[0][0].active = True
         self.clear_on_next_input = True
         self.cursor_timer = 0
-        self.callsign_cache = set()
+        self.worked = {}
 
     def build_fields(self):
         sota_active = self.user_config.get("sota_mode", "0") == "1"
@@ -75,16 +86,18 @@ class MainScreen:
             base_fields.append([UIField(pygame.Rect(10,103,140,25), get_string(self.lang, "my_pota"), self.app_state.get("my_pota", "")), UIField(pygame.Rect(170,103,140,25), get_string(self.lang, "pota_ref"), self.app_state.get("pota_ref", ""))])
         elif contest_active:
             base_fields.append([UIField(pygame.Rect(10,103,140,25), get_string(self.lang, "stx"), self.app_state.get("stx_string", "001")), UIField(pygame.Rect(170,103,140,25), get_string(self.lang, "srx"), self.app_state.get("srx_string", ""))])
+        self.extra_mode = (sota_active, pota_active, contest_active)
         base_fields.append([None, None, None]) # Dummy row
         return base_fields
 
     def update_fields(self):
-        old_extra_row = self.fields[2] if len(self.fields) > 3 else None
+        """Rebuilds the fields after a settings change without losing what was typed."""
+        old_fields, old_extra_mode = self.fields, self.extra_mode
         self.fields = self.build_fields()
-        if old_extra_row and len(self.fields) > 3:
-            if self.fields[2][0].label == old_extra_row[0].label:
-                self.fields[2][0].value = old_extra_row[0].value
-                self.fields[2][1].value = old_extra_row[1].value
+        keep_rows = len(self.fields) - 1 if self.extra_mode == old_extra_mode else 2
+        for new_row, old_row in zip(self.fields[:keep_rows], old_fields):
+            for new_field, old_field in zip(new_row, old_row):
+                new_field.value, new_field.active = old_field.value, old_field.active
         
         if self.main_grid_active and self.active_pos[0] >= len(self.fields) - 1:
             self.active_pos[0] = len(self.fields) - 2
@@ -93,6 +106,14 @@ class MainScreen:
                 for f in r:
                     if f: f.active = False
             self.fields[self.active_pos[0]][self.active_pos[1]].active = True
+
+    def is_dupe(self, call):
+        """Contests count a station once per band and mode, otherwise any earlier QSO counts."""
+        worked = self.worked.get(call.strip().upper())
+        if worked and self.user_config.get("contest_mode", "0") == "1":
+            band = get_band_from_freq(self.fields[0][2].value)
+            return worked_key(band, mode_fields(self.fields[1][2].value)) in worked
+        return bool(worked)
 
     def handle_event(self, event):
         active_field = None
@@ -155,12 +176,12 @@ class MainScreen:
         elif event.key == pygame.K_RETURN:
             if active_field and active_field.label == "lookup":
                 callsign_to_lookup = self.fields[0][0].value
-                if callsign_to_lookup:
-                    self.on_lookup(callsign_to_lookup.upper(), False)
+                if callsign_to_lookup.strip():
+                    self.on_lookup(callsign_to_lookup.strip().upper())
             elif active_field and active_field.label == get_string(self.lang, "callsign"):
                 call,freq,mode = self.fields[0][0].value,self.fields[0][2].value,self.fields[1][2].value
                 band = get_band_from_freq(freq)
-                if call and band != "N/A":
+                if call.strip():
                     my_sota, sota_ref, my_pota, pota_ref, stx_str, srx_str = "", "", "", "", "", ""
                     if len(self.fields) > 3:
                         if self.user_config.get("sota_mode", "0") == "1": my_sota, sota_ref = self.fields[2][0].value, self.fields[2][1].value
@@ -173,8 +194,6 @@ class MainScreen:
                         "stx_str": stx_str, "srx_str": srx_str
                     }
                     self.on_log_qso(qso_data)
-                elif not call:
-                    self.on_lookup("", True) # clear cache
             elif active_field and active_field.label == get_string(self.lang, "mode"): 
                 self.on_mode_select()
             elif not self.main_grid_active:
@@ -188,20 +207,19 @@ class MainScreen:
             active_field.value=active_field.value[:-1]
             return "active"
             
-        elif active_field and active_field.label != "lookup" and event.unicode.isprintable():
-            if self.clear_on_next_input: active_field.value, self.clear_on_next_input = "", False
-            if active_field.label == get_string(self.lang, "callsign"):
-                active_field.value += event.unicode.upper()
-            elif active_field.label == get_string(self.lang, "freq"):
-                val,char=active_field.value,event.unicode
-                if char.isdigit():
-                    if '.' in val and len(val.split('.')[1])>=6: pass
-                    elif ',' in val and len(val.split(',')[1])>=6: pass
-                    else: active_field.value+=char
-                elif char in '.,' and '.' not in val and ',' not in val: active_field.value+=char
+        elif active_field and active_field.label != "lookup" and event.unicode and event.unicode.isprintable():
+            char = event.unicode.upper()
+            val = "" if self.clear_on_next_input else active_field.value
+            if active_field.label == get_string(self.lang, "freq"):
+                decimals = val.replace(',', '.').partition('.')[2]
+                accepted = (char.isdigit() and len(decimals) < 6) or (char in '.,' and '.' not in val and ',' not in val)
             elif active_field.label in [get_string(self.lang, "rst_s"), get_string(self.lang, "rst_r")]:
-                if event.unicode.isdigit() and len(active_field.value)<2: active_field.value+=event.unicode
-            else: active_field.value+=event.unicode.upper()
+                # 59, 599 (CW) or a signal report in dB such as -12 (digital modes)
+                accepted = len(val) < 3 and (char.isdigit() or (char in '+-' and not val))
+            else:
+                accepted = True
+            if accepted:
+                active_field.value, self.clear_on_next_input = val + char, False
             return "active"
 
         return None
@@ -247,7 +265,7 @@ class MainScreen:
                     
                     final_color = self.theme.text_color
                     if f.label == get_string(self.lang, "callsign"):
-                        if f.value and f.value.upper() in self.callsign_cache:
+                        if self.is_dupe(f.value):
                             final_color = self.theme.dupe_color
                         elif f.value and f.active:
                             final_color = self.theme.typing_color
@@ -287,27 +305,32 @@ class MainScreen:
         menu_surf = self.font.render("≡", True, self.theme.text_color)
         screen.blit(menu_surf, (self.bottom_nav[2].centerx - menu_surf.get_width()//2, self.bottom_nav[2].centery - menu_surf.get_height()//2))
 
+def step_datetime(dt, part, delta):
+    """Moves one part of a datetime, wrapping at its limits and keeping the date valid."""
+    if part == "hour": return dt.replace(hour=(dt.hour + delta) % 24)
+    if part == "minute": return dt.replace(minute=(dt.minute + delta) % 60)
+    if part == "day": return dt.replace(day=(dt.day - 1 + delta) % monthrange(dt.year, dt.month)[1] + 1)
+    year, month = dt.year, dt.month
+    if part == "year": year = max(1900, min(2100, year + delta))
+    else: month = (month - 1 + delta) % 12 + 1
+    return dt.replace(year=year, month=month, day=min(dt.day, monthrange(year, month)[1]))
+
 class DateSelector:
+    PARTS = ("year", "month", "day")
+
     def __init__(self, dt, font, small_font, theme):
         self.dt, self.font, self.small_font, self.theme = dt, font, small_font, theme
-        self.parts = [dt.year, dt.month, dt.day]
         self.active_part = 0
         self.rect = pygame.Rect(40, 40, 240, 80)
 
     def handle_event(self, event):
         if event.key == pygame.K_RIGHT: self.active_part = (self.active_part + 1) % 3
         elif event.key == pygame.K_LEFT: self.active_part = (self.active_part - 1 + 3) % 3
-        elif event.key == pygame.K_UP: self.parts[self.active_part] -= 1
-        elif event.key == pygame.K_DOWN: self.parts[self.active_part] += 1
-        self._update_dt()
+        elif event.key == pygame.K_UP: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], 1)
+        elif event.key == pygame.K_DOWN: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], -1)
         if event.key == pygame.K_RETURN: return self.dt
         if event.key == pygame.K_ESCAPE: return None
         return "active"
-
-    def _update_dt(self):
-        try: self.dt = self.dt.replace(year=self.parts[0], month=self.parts[1], day=self.parts[2])
-        except ValueError: pass
-        self.parts = [self.dt.year, self.dt.month, self.dt.day]
 
     def draw(self, screen):
         pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5)
@@ -331,26 +354,21 @@ class DateSelector:
         screen.blit(down_arrow, (x - down_arrow.get_width()//2, y + 25))
 
 class TimeEditor:
+    PARTS = ("hour", "minute", "year", "month", "day")
+
     def __init__(self, dt, font, small_font, theme):
         self.dt, self.font, self.small_font, self.theme = dt, font, small_font, theme
-        self.parts = [dt.hour, dt.minute, dt.year, dt.month, dt.day]
         self.active_part = 0
         self.rect = pygame.Rect(40, 30, 240, 110)
         
     def handle_event(self, event):
         if event.key == pygame.K_RIGHT: self.active_part = (self.active_part + 1) % 5
         elif event.key == pygame.K_LEFT: self.active_part = (self.active_part - 1 + 5) % 5
-        elif event.key == pygame.K_UP: self.parts[self.active_part] -= 1
-        elif event.key == pygame.K_DOWN: self.parts[self.active_part] += 1
-        self._update_dt()
+        elif event.key == pygame.K_UP: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], 1)
+        elif event.key == pygame.K_DOWN: self.dt = step_datetime(self.dt, self.PARTS[self.active_part], -1)
         if event.key == pygame.K_RETURN: return self.dt
         if event.key == pygame.K_ESCAPE: return None
         return "active"
-        
-    def _update_dt(self):
-        try: self.dt = self.dt.replace(hour=self.parts[0], minute=self.parts[1], year=self.parts[2], month=self.parts[3], day=self.parts[4])
-        except ValueError: pass
-        self.parts = [self.dt.hour, self.dt.minute, self.dt.year, self.dt.month, self.dt.day]
         
     def draw(self, screen):
         pygame.draw.rect(screen, self.theme.popup_bg_color, self.rect, border_radius=5)
@@ -381,8 +399,9 @@ class ModeSelector:
             if self.items[self.active_index][0] == "category": self.active_index = min(len(self.items)-1, self.active_index+1)
         elif event.key == pygame.K_UP:
             self.active_index = max(0, self.active_index-1)
-            if self.items[self.active_index][0] == "category": self.active_index = max(0, self.active_index-1)
-        if self.active_index < self.scroll_offset: self.scroll_offset = self.active_index
+            if self.items[self.active_index][0] == "category": self.active_index = max(1, self.active_index-1)
+        if self.active_index == 1: self.scroll_offset = 0
+        elif self.active_index < self.scroll_offset: self.scroll_offset = self.active_index
         elif self.active_index >= self.scroll_offset+self.max_visible: self.scroll_offset = self.active_index-self.max_visible+1
         if event.key == pygame.K_RETURN and self.items[self.active_index][0] == "mode": return self.items[self.active_index][1]
         return "active"
@@ -550,9 +569,12 @@ class SettingsScreenBase:
         self.rect = pygame.Rect(10, 10, 300, 150)
         self.popup = None
         self.cursor_timer = 0
-        
+
+    def values(self):
+        return {s["key"]: s["value"] for s in self.settings}
+
     def handle_event(self, event):
-        if getattr(self, 'popup', None) is not None:
+        if self.popup is not None:
             res = self.popup.handle_event(event)
             if res is not None:
                 if res != "cancel":
@@ -561,7 +583,7 @@ class SettingsScreenBase:
             return "active"
 
         if event.key == pygame.K_ESCAPE: 
-            return {s["key"]: s["value"] for s in self.settings}
+            return self.values()
         
         if self.edit_mode:
             setting = self.settings[self.active_setting]
@@ -611,9 +633,9 @@ class SettingsScreenBase:
                                 if s["key"].startswith("lang_") and s["key"] != setting["key"]:
                                     s["value"] = "0"
                 elif setting["type"] == "options":
-                    current_index = setting["options"].index(setting["value"])
-                    next_index = (current_index + 1) % len(setting["options"])
-                    setting["value"] = setting["options"][next_index]
+                    options = setting["options"]
+                    current_index = options.index(setting["value"]) if setting["value"] in options else -1
+                    setting["value"] = options[(current_index + 1) % len(options)]
                 elif setting["type"] == "path":
                     self.popup = TextInputPopup(self.font, self.small_font, self.theme, setting["value"], setting["label"])
                 else:
@@ -729,7 +751,7 @@ class SettingsScreenBase:
             handle = pygame.Rect(track.x, handle_y, 7, handle_h)
             pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
             
-        if getattr(self, 'popup', None) is not None:
+        if self.popup is not None:
             self.popup.draw(screen)
 
 class LogSettingsScreen(SettingsScreenBase):
@@ -848,7 +870,7 @@ class AdditionalInfoScreen:
         title_surf = self.font.render(get_string(self.lang, "about"), True, self.theme.text_color); screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
         
         info = [
-            "Cardputer HamLog v0.1",
+            f"Cardputer HamLog v{VERSION}",
             "A minimalist logger for",
             "SOTA/POTA and portable ops.",
             "",
@@ -894,21 +916,15 @@ class BandDistributionScreen:
         ]
 
     def load_and_process_log(self, log_file):
-        if not os.path.exists(log_file): return
-        with open(log_file, 'r') as f:
-            lines = f.readlines()
-        
         bands = {}
-        for line in lines:
-            if "<BAND:" in line:
-                try:
-                    band_part = line.split("<BAND:")[1]
-                    band = band_part.split(">")[1].split("<")[0]
-                    bands[band] = bands.get(band, 0) + 1
-                except IndexError:
-                    continue
-        
-        self.band_data = dict(sorted(bands.items()))
+        for record in load_records(log_file):
+            band = record.fields.get("BAND", "").lower()
+            if band:
+                bands[band] = bands.get(band, 0) + 1
+
+        # Sort by frequency, unknown bands last
+        order = {name: i for i, (name, _, _) in enumerate(BANDS)}
+        self.band_data = dict(sorted(bands.items(), key=lambda item: (order.get(item[0], len(order)), item[0])))
 
     def handle_event(self, event):
         if event.key == pygame.K_ESCAPE or event.key == pygame.K_RETURN:
@@ -922,7 +938,7 @@ class BandDistributionScreen:
         screen.blit(title_surf, (self.rect.centerx - title_surf.get_width()//2, self.rect.y + 5))
 
         if not self.band_data:
-            no_data_surf = self.small_font.render("No QSOs", True, self.theme.text_color)
+            no_data_surf = self.small_font.render(get_string(self.lang, "no_qsos_logged"), True, self.theme.text_color)
             screen.blit(no_data_surf, (self.rect.centerx - no_data_surf.get_width()//2, self.rect.centery))
             return
 
@@ -935,7 +951,6 @@ class BandDistributionScreen:
 
         total_bar_height = chart_rect.height / num_bands
         bar_height = total_bar_height * 0.7
-        bar_spacing = total_bar_height * 0.3
 
         label_area_width = 40
         bar_area_x = chart_rect.x + label_area_width
@@ -994,7 +1009,7 @@ class QSOEditorScreen(SettingsScreenBase):
             {
                 "key": key,
                 "label": get_string(lang, label_key),
-                "value": str(qso_data.get(key, "")),
+                "value": mode_name(qso_data) if key == "MODE" else str(qso_data.get(key, "")),
                 "type": field_type,
             }
             for key, label_key, field_type in _QSO_CORE_FIELDS
@@ -1029,6 +1044,11 @@ class QSOEditorScreen(SettingsScreenBase):
         self.row_step = 26
         self.button_height = 24
         self.button_bottom_margin = 30
+
+    def _focus_setting(self, key):
+        self.focus_on_buttons = False
+        self.active_setting = next(i for i, s in enumerate(self.settings) if s["key"] == key)
+        self.scroll_offset = min(self.active_setting, max(0, len(self.settings) - self.max_visible_items))
 
     def handle_event(self, event):
         if self.mode_selector is not None:
@@ -1065,6 +1085,23 @@ class QSOEditorScreen(SettingsScreenBase):
             for s in self.settings:
                 merged[s["key"]] = str(s["value"]).strip()
 
+            if merged["MODE"] != mode_name(self.original_qso):
+                merged.update(mode_fields(merged["MODE"]))
+            else:
+                merged["MODE"] = self.original_qso.get("MODE", "")
+                merged = normalize_mode(merged)
+
+            merged["QSO_DATE"] = merged["QSO_DATE"].replace("-", "")
+            merged["TIME_ON"] = merged["TIME_ON"].replace(":", "")
+            for key, formats in (("QSO_DATE", {8: "%Y%m%d"}), ("TIME_ON", {4: "%H%M", 6: "%H%M%S"})):
+                if merged[key] == self.original_qso.get(key, ""):
+                    continue
+                try:
+                    datetime.strptime(merged[key], formats[len(merged[key])])
+                except (KeyError, ValueError):
+                    self._focus_setting(key)
+                    return {"action": "invalid_date_time"}
+
             call = str(merged.get("CALL", "")).strip().upper()
             merged["CALL"] = call if call else str(self.original_qso.get("CALL", "")).strip().upper()
 
@@ -1095,9 +1132,7 @@ class LogViewer:
         self.flag_sprite_sheet = flag_sprite_sheet
         self.rect = pygame.Rect(10, 10, 300, 150)
         self.log_file = log_file
-        self.log_entries = []
-        self.parsed_data = []
-        self.record_line_indices = []
+        self.records = []
         self.active_index = 0
         self.scroll_offset = 0
         self.detail_scroll_offset = 0
@@ -1108,51 +1143,41 @@ class LogViewer:
         self.confirm_button_index = 0
         self.editor = None
         self.log_changed = False
+        self.message = None  # language key of a message for the user
         self.load_log(log_file)
-
-    @staticmethod
-    def parse_line(line):
-        data = {}
-        parts = line.split("<")
-        for p in parts[1:]:
-            if ":" in p:
-                tag, rest = p.split(":", 1)
-                if ">" in rest:
-                    end_tag_pos = rest.find(">")
-                    val = rest[end_tag_pos+1:].split("<")[0].strip()
-                    data[tag] = val
-        return data
 
     def load_log(self, log_file):
         self.log_file = log_file
-        self.log_entries = []
-        self.parsed_data = []
-        self.record_line_indices = []
+        # Newest first
+        self.records = [r for r in reversed(load_records(log_file)) if "CALL" in r.fields]
 
-        if log_file and os.path.exists(log_file):
-            with open(log_file, 'r', encoding='utf-8', errors='replace') as f:
-                lines = f.readlines()
-            temp_entries = []
-            for line_idx, line in enumerate(lines):
-                if "<CALL:" in line:
-                    temp_entries.append((line_idx, line.strip()))
-
-            for line_idx, entry in reversed(temp_entries):
-                self.record_line_indices.append(line_idx)
-                self.log_entries.append(entry)
-                self.parsed_data.append(self.parse_line(entry))
-
-        if not self.log_entries:
+        if not self.records:
             self.active_index = 0
             self.scroll_offset = 0
         else:
-            self.active_index = max(0, min(self.active_index, len(self.log_entries) - 1))
-            max_scroll = max(0, len(self.log_entries) - self.max_visible_items)
+            self.active_index = max(0, min(self.active_index, len(self.records) - 1))
+            max_scroll = max(0, len(self.records) - self.max_visible_items)
             self.scroll_offset = max(0, min(self.scroll_offset, max_scroll))
             if self.active_index < self.scroll_offset:
                 self.scroll_offset = self.active_index
             elif self.active_index >= self.scroll_offset + self.max_visible_items:
                 self.scroll_offset = self.active_index - self.max_visible_items + 1
+
+    def _change_record(self, change, *args, **kwargs):
+        """Runs an update or delete on the selected record. Returns False if it failed."""
+        try:
+            changed = change(self.log_file, self.records[self.active_index], *args, **kwargs)
+        except OSError as e:
+            print(f"Could not write {self.log_file}: {e}")
+            changed = False
+        if not changed:
+            self.message = "write_failed"
+            return False
+        self.log_changed = True
+        self.load_log(self.log_file)
+        self.selected_qso = None
+        self.detail_scroll_offset = 0
+        return True
 
     def _draw_button_pair(self, screen, specs, active_idx):
         for i, (rect, label, active_color) in enumerate(specs):
@@ -1167,18 +1192,13 @@ class LogViewer:
         if self.editor is not None:
             res = self.editor.handle_event(event)
             if isinstance(res, dict):
-                if res.get("action") == "save":
-                    line_idx = self.record_line_indices[self.active_index]
-                    update_qso_record(
-                        self.log_file,
-                        line_idx,
-                        res["data"],
-                        auto_band=res.get("auto_band", True),
-                    )
-                    self.log_changed = True
-                    self.load_log(self.log_file)
-                    self.selected_qso = None
-                    self.detail_scroll_offset = 0
+                if res["action"] == "invalid_date_time":
+                    self.message = res["action"]
+                    return "active"
+                if res["action"] == "save" and not self._change_record(
+                    update_qso_record, res["data"], auto_band=res["auto_band"]
+                ):
+                    return "active"  # keep the edited values
                 self.editor = None
             return "active"
 
@@ -1188,13 +1208,8 @@ class LogViewer:
             elif event.key == pygame.K_ESCAPE:
                 self.confirm_delete = False
             elif event.key == pygame.K_RETURN:
-                if self.confirm_button_index == 1 and self.log_entries:
-                    line_idx = self.record_line_indices[self.active_index]
-                    delete_qso_record(self.log_file, line_idx)
-                    self.log_changed = True
-                    self.load_log(self.log_file)
-                    self.selected_qso = None
-                    self.detail_scroll_offset = 0
+                if self.confirm_button_index == 1 and self.records:
+                    self._change_record(delete_qso_record)
                 self.confirm_delete = False
             return "active"
 
@@ -1220,13 +1235,13 @@ class LogViewer:
 
         if event.key == pygame.K_ESCAPE: return "close"
         if event.key == pygame.K_DOWN:
-            if self.log_entries:
-                self.active_index = min(len(self.log_entries) - 1, self.active_index + 1)
+            if self.records:
+                self.active_index = min(len(self.records) - 1, self.active_index + 1)
         elif event.key == pygame.K_UP:
             self.active_index = max(0, self.active_index - 1)
         elif event.key == pygame.K_RETURN:
-            if self.log_entries:
-                self.selected_qso = self.parsed_data[self.active_index]
+            if self.records:
+                self.selected_qso = self.records[self.active_index].fields
                 self.detail_scroll_offset = 0
                 self.detail_button_index = 0
         
@@ -1260,12 +1275,12 @@ class LogViewer:
             details = [
                 f"{get_string(self.lang, 'date')}/{get_string(self.lang, 'time')}: {date_formatted} {time_formatted}",
                 f"Band: {qso.get('BAND', '')}  Freq: {qso.get('FREQ', '')} MHz",
-                f"{get_string(self.lang, 'mode')}: {qso.get('MODE', '')}",
+                f"{get_string(self.lang, 'mode')}: {mode_name(qso)}",
                 f"{get_string(self.lang, 'rst_s')}: {qso.get('RST_SENT', '')}  {get_string(self.lang, 'rst_r')}: {qso.get('RST_RCVD', '')}"
             ]
             
             for key, value in self.selected_qso.items():
-                if key not in ['CALL', 'QSO_DATE', 'TIME_ON', 'BAND', 'FREQ', 'MODE', 'RST_SENT', 'RST_RCVD'] and value:
+                if key not in ['CALL', 'QSO_DATE', 'TIME_ON', 'BAND', 'FREQ', 'MODE', 'SUBMODE', APP_MODE, 'RST_SENT', 'RST_RCVD'] and value:
                     label = get_string(self.lang, key)
                     details.append(f"{label}: {value}")
             
@@ -1325,23 +1340,22 @@ class LogViewer:
         
         pygame.draw.line(screen, self.theme.scrollbar_handle_color, (self.rect.x, header_y + 18), (self.rect.right, header_y + 18), 1)
 
-        if not self.log_entries:
+        if not self.records:
             empty_surf = self.small_font.render(get_string(self.lang, "no_qsos_logged"), True, self.theme.text_color)
             screen.blit(empty_surf, (self.rect.centerx - empty_surf.get_width() // 2, self.rect.centery - empty_surf.get_height() // 2 + 8))
             return
 
         y = self.rect.y + 30
-        visible_entries = self.log_entries[self.scroll_offset:self.scroll_offset+self.max_visible_items]
-        for i, entry in enumerate(visible_entries):
-            idx = self.scroll_offset + i
+        last_visible = min(len(self.records), self.scroll_offset + self.max_visible_items) - 1
+        for idx in range(self.scroll_offset, last_visible + 1):
             color = self.theme.highlight_color if idx == self.active_index else self.theme.text_color
             bg_color = self.theme.popup_bg_color if idx == self.active_index else None
             
-            qso = self.parsed_data[idx]
+            qso = self.records[idx].fields
             raw_date = qso.get('QSO_DATE', '--------')
             raw_time = qso.get('TIME_ON', '----')
             call = qso.get('CALL', '')
-            mode = qso.get('MODE', '')
+            mode = mode_name(qso)
             
             date_formatted = f"{raw_date[4:6]}-{raw_date[6:]}" if len(raw_date) == 8 else raw_date
             time_formatted = f"{raw_time[:2]}:{raw_time[2:]}" if len(raw_time) == 4 else raw_time
@@ -1366,14 +1380,14 @@ class LogViewer:
             screen.blit(call_surf, (col_x[2], y))
             screen.blit(mode_surf, (col_x[3], y))
             
-            if i < len(visible_entries) - 1:
+            if idx < last_visible:
                  pygame.draw.line(screen, self.theme.separator_color, (self.rect.x + 5, y + 18), (self.rect.right - 15, y + 18), 1)
 
             y += 20
             
-        if len(self.log_entries) > self.max_visible_items:
+        if len(self.records) > self.max_visible_items:
             track_h = self.rect.height-10; track = pygame.Rect(self.rect.right-12, self.rect.top+5, 7, track_h); pygame.draw.rect(screen, self.theme.scrollbar_track_color, track, border_radius=3)
-            handle_h = max(10, track_h*(self.max_visible_items/len(self.log_entries))); scroll_perc = self.scroll_offset/(len(self.log_entries)-self.max_visible_items) if len(self.log_entries) > self.max_visible_items else 0
+            handle_h = max(10, track_h*(self.max_visible_items/len(self.records))); scroll_perc = self.scroll_offset/(len(self.records)-self.max_visible_items) if len(self.records) > self.max_visible_items else 0
             handle_y = track.y+(track_h-handle_h)*scroll_perc; handle = pygame.Rect(track.x, handle_y, 7, handle_h); pygame.draw.rect(screen, self.theme.scrollbar_handle_color, handle, border_radius=3)
 
 class LookupInfoScreen:

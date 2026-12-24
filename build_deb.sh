@@ -5,7 +5,11 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT_DIR"
 
 PKG="hamlog"
-VER="0.1.1"
+VER="$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' version.py)"
+if ! grep -q "\"version\": \"${VER}\"" app-builder.json; then
+  echo "Version ${VER} in version.py does not match app-builder.json" >&2
+  exit 1
+fi
 ARCH="arm64"
 STAGE="build/staging-${PKG}"
 DEB_OUT="build/${PKG}_${VER}_${ARCH}.deb"
@@ -19,10 +23,10 @@ mkdir -p \
   "$STAGE/usr/share/APPLaunch/apps/${PKG}/assets" \
   "$STAGE/usr/share/APPLaunch/apps/${PKG}/fonts"
 
-cat > "$STAGE/DEBIAN/control" <<'EOF'
-Package: hamlog
-Version: 0.1.1
-Architecture: arm64
+cat > "$STAGE/DEBIAN/control" <<EOF
+Package: ${PKG}
+Version: ${VER}
+Architecture: ${ARCH}
 Maintainer: Gurkenwerfer <stefan@gurk.dev>
 Section: utils
 Priority: optional
@@ -68,6 +72,7 @@ PY_FILES=(
   paths.py
   theme.py
   ui_components.py
+  version.py
 )
 
 for f in "${PY_FILES[@]}"; do

@@ -1,5 +1,9 @@
 import os
+import re
 from datetime import datetime, timezone
+from typing import NamedTuple
+
+from paths import write_atomic
 
 CANONICAL_ADIF_ORDER = (
     "CALL",
@@ -9,52 +13,192 @@ CANONICAL_ADIF_ORDER = (
     "TIME_ON",
     "BAND",
     "MODE",
+    "SUBMODE",
     "FREQ",
 )
 
+# How the modes offered by the app are stored in ADIF. Modes that are not listed are valid
+# ADIF modes already. Names unknown to ADIF are kept in an application-defined field.
+APP_MODE = "APP_CARDPUTERHAMLOG_MODE"
+ADIF_MODES = {
+    "NFM": {"MODE": "FM", APP_MODE: "NFM"},
+    "NAM": {"MODE": "AM", APP_MODE: "NAM"},
+    "LSB": {"MODE": "SSB", "SUBMODE": "LSB"},
+    "USB": {"MODE": "SSB", "SUBMODE": "USB"},
+    "CW-R": {"MODE": "CW", APP_MODE: "CW-R"},
+    "DMR": {"MODE": "DIGITALVOICE", "SUBMODE": "DMR"},
+    "DSTAR": {"MODE": "DIGITALVOICE", "SUBMODE": "DSTAR"},
+    "C4FM": {"MODE": "DIGITALVOICE", "SUBMODE": "C4FM"},
+    "FUSION": {"MODE": "DIGITALVOICE", "SUBMODE": "C4FM", APP_MODE: "FUSION"},
+    "P25": {"MODE": "DIGITALVOICE", APP_MODE: "P25"},
+    "PSK31": {"MODE": "PSK", "SUBMODE": "PSK31"},
+    "PSK63": {"MODE": "PSK", "SUBMODE": "PSK63"},
+    "FT4": {"MODE": "MFSK", "SUBMODE": "FT4"},
+    "JS8": {"MODE": "MFSK", "SUBMODE": "JS8"},
+}
 
-def _extract_adif_tag(record_line, tag):
-    start_idx = record_line.find(tag)
-    if start_idx == -1:
-        return ""
-    len_start = start_idx + len(tag)
-    len_end = record_line.find(">", len_start)
-    if len_end == -1:
-        return ""
-    try:
-        length = int(record_line[len_start:len_end])
-        val_start = len_end + 1
-        return record_line[val_start : val_start + length]
-    except (ValueError, IndexError):
-        return ""
+# Band limits in MHz as defined by the ADIF specification (wider than some regional band plans).
+BANDS = (
+    ("2190m", 0.1357, 0.1378),
+    ("630m", 0.472, 0.479),
+    ("160m", 1.8, 2.0),
+    ("80m", 3.5, 4.0),
+    ("60m", 5.06, 5.45),
+    ("40m", 7.0, 7.3),
+    ("30m", 10.1, 10.15),
+    ("20m", 14.0, 14.35),
+    ("17m", 18.068, 18.168),
+    ("15m", 21.0, 21.45),
+    ("12m", 24.89, 24.99),
+    ("10m", 28.0, 29.7),
+    ("8m", 40.0, 45.0),
+    ("6m", 50.0, 54.0),
+    ("4m", 70.0, 71.0),
+    ("2m", 144.0, 148.0),
+    ("1.25m", 222.0, 225.0),
+    ("70cm", 420.0, 450.0),
+    ("33cm", 902.0, 928.0),
+    ("23cm", 1240.0, 1300.0),
+    ("13cm", 2300.0, 2450.0),
+    ("9cm", 3300.0, 3500.0),
+    ("6cm", 5650.0, 5925.0),
+    ("3cm", 10000.0, 10500.0),
+)
+
+_EOH = re.compile(r"<EOH>", re.IGNORECASE)
+_TAG = re.compile(r"<(?:(EOR)|(\w+):(\d+)(?::[^<>]*)?)>", re.IGNORECASE)
 
 
-def _sort_adif_lines(lines):
-    header = []
+class AdifRecord(NamedTuple):
+    raw: str
+    fields: dict
+
+
+# --- Reading and writing ADIF files ---
+def _parse_records(text):
     records = []
-    in_header = True
-    for line in lines:
-        if in_header:
-            header.append(line)
-            if "<EOH>" in line:
-                in_header = False
-        elif line.strip():
-            records.append(line)
+    fields = {}
+    start = pos = 0
 
-    def get_qso_datetime(record_line):
-        date_str = _extract_adif_tag(record_line, "<QSO_DATE:")
-        time_str = _extract_adif_tag(record_line, "<TIME_ON:")
-        if date_str and time_str:
-            try:
-                if len(time_str) == 4:
-                    return datetime.strptime(date_str + time_str, "%Y%m%d%H%M")
-                if len(time_str) == 6:
-                    return datetime.strptime(date_str + time_str, "%Y%m%d%H%M%S")
-            except ValueError:
-                return datetime.min
-        return datetime.min
+    def finish(end):
+        nonlocal fields, start
+        raw = text[start:end].strip()
+        if fields:
+            records.append(AdifRecord(raw, fields))
+        fields, start = {}, end
 
-    return header + sorted(records, key=get_qso_datetime)
+    while match := _TAG.search(text, pos):
+        pos = match.end()
+        if match.group(1):
+            finish(pos)
+            continue
+        name = match.group(2).upper()
+        if name == "CALL" and "CALL" in fields:  # previous record has no <EOR>
+            finish(match.start())
+        value = text[pos : pos + int(match.group(3))]
+        # Some programs count bytes instead of characters; never read into the next tag.
+        next_tag = _TAG.search(text, pos) if "<" in value else None
+        if next_tag:
+            value = value[: next_tag.start() - pos]
+        fields[name] = value.strip()
+        pos += len(value)
+    finish(len(text))
+    return records
+
+
+def read_adif(log_file):
+    """Returns (header, records). Raises OSError if the file exists but cannot be read."""
+    if not os.path.exists(log_file):
+        return "", []
+    with open(log_file, "rb") as f:
+        data = f.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    text = text.replace("\r\n", "\n")
+
+    eoh = _EOH.search(text)
+    first_tag = _TAG.search(text)
+    if eoh:
+        body_start = eoh.end()
+    else:
+        body_start = first_tag.start() if first_tag else len(text)
+    return text[:body_start], _parse_records(text[body_start:])
+
+
+def load_records(log_file):
+    """Records for display only: an unreadable file counts as empty."""
+    try:
+        return read_adif(log_file)[1]
+    except OSError as e:
+        print(f"Could not read {log_file}: {e}")
+        return []
+
+
+# --- Modes ---
+def mode_fields(name):
+    """ADIF fields for a mode name of the app, e.g. USB -> MODE=SSB, SUBMODE=USB."""
+    return {"MODE": name, "SUBMODE": "", APP_MODE: "", **ADIF_MODES.get(name.upper(), {})}
+
+
+def mode_name(fields):
+    """The mode as shown in the app, for current records as well as those written before 0.1.2."""
+    return fields.get(APP_MODE) or fields.get("SUBMODE") or fields.get("MODE", "")
+
+
+def normalize_mode(fields):
+    """Converts a record written before 0.1.2 (e.g. MODE=USB) to valid ADIF modes."""
+    mode = fields.get("MODE", "")
+    if mode.upper() in ADIF_MODES and not fields.get("SUBMODE"):
+        return {**fields, **mode_fields(mode)}
+    return fields
+
+
+def adif_compliant_raw(record):
+    fields = normalize_mode(record.fields)
+    if fields is record.fields:
+        return record.raw
+    return format_adif_record(fields, auto_band=False).strip()
+
+
+# --- Dupe check ---
+def worked_key(band, fields):
+    """Band and mode as they count for a dupe: USB and LSB are both SSB, but FT4 is not JS8."""
+    fields = normalize_mode(fields)
+    mode = fields.get("MODE", "").upper()
+    if mode == "MFSK":
+        mode = fields.get("SUBMODE", "").upper() or mode
+    return band.lower(), mode
+
+
+def load_worked_calls(log_file):
+    """Maps each callsign in the log to the set of its worked_key()s."""
+    worked = {}
+    for record in load_records(log_file):
+        call = record.fields.get("CALL", "").upper()
+        if call:
+            band = record.fields.get("BAND") or get_band_from_freq(record.fields.get("FREQ", ""))
+            worked.setdefault(call, set()).add(worked_key(band, record.fields))
+    return worked
+
+
+def _sort_key(record):
+    date_str = record.fields.get("QSO_DATE", "")
+    time_str = record.fields.get("TIME_ON", "")
+    if len(date_str) == 8 and len(time_str) in (4, 6) and (date_str + time_str).isdigit():
+        return date_str + time_str.ljust(6, "0")
+    return ""
+
+
+def _write_adif(log_file, header, records):
+    lines = [header.rstrip() + "\n"] if header.strip() else []
+    for record in sorted(records, key=_sort_key):
+        raw = record.raw
+        if not raw.upper().endswith("<EOR>"):
+            raw += " <EOR>"
+        lines.append(raw + "\n")
+    write_atomic(log_file, "".join(lines))
 
 
 def format_adif_record(qso_dict, auto_band=True):
@@ -81,43 +225,31 @@ def format_adif_record(qso_dict, auto_band=True):
     return " ".join(parts) + "\n"
 
 
-def _write_lines_atomic(log_file, lines):
-    tmp_path = f"{log_file}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.writelines(lines)
-    os.replace(tmp_path, log_file)
+def _replace_record(log_file, old_raw, new_raw=None):
+    header, records = read_adif(log_file)
+    for i, record in enumerate(records):
+        if record.raw == old_raw:
+            records[i : i + 1] = _parse_records(new_raw) if new_raw else []
+            _write_adif(log_file, header, records)
+            return True
+    return False
 
 
-def delete_qso_record(log_file, file_line_index):
-    if not log_file or not os.path.exists(log_file):
-        return False
-    with open(log_file, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    if not (0 <= file_line_index < len(lines)) or "<CALL:" not in lines[file_line_index]:
-        return False
-    del lines[file_line_index]
-    _write_lines_atomic(log_file, lines)
-    return True
+def delete_qso_record(log_file, record):
+    return _replace_record(log_file, record.raw)
 
 
-def update_qso_record(log_file, file_line_index, updated_qso_dict, auto_band=True):
-    if not log_file or not os.path.exists(log_file):
-        return False
-    with open(log_file, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-    if not (0 <= file_line_index < len(lines)) or "<CALL:" not in lines[file_line_index]:
-        return False
-    lines[file_line_index] = format_adif_record(updated_qso_dict, auto_band=auto_band)
-    sorted_lines = _sort_adif_lines(lines)
-    _write_lines_atomic(log_file, sorted_lines)
-    return True
+def update_qso_record(log_file, record, updated_qso_dict, auto_band=True):
+    return _replace_record(
+        log_file, record.raw, format_adif_record(updated_qso_dict, auto_band=auto_band)
+    )
 
 
-# --- ADIF Logger Klasse ---
+# --- ADIF Logger ---
 class ADIFLogger:
     def __init__(self, user_config):
         self.filename = user_config.get("logfile", "adif_export.adi")
-        self.station_callsign = user_config.get("station_callsign", "")
+        self.station_callsign = user_config.get("station_callsign", "").strip().upper()
         self.my_gridsquare = user_config.get("my_gridsquare", "")
         self.tx_pwr = user_config.get("tx_pwr", "")
         self.itu_zone = user_config.get("itu_zone", "")
@@ -125,102 +257,57 @@ class ADIFLogger:
         self.sota_mode = user_config.get("sota_mode", "0")
         self.pota_mode = user_config.get("pota_mode", "0")
         self.contest_mode = user_config.get("contest_mode", "0")
-        self._ensure_header()
-
-    def _ensure_header(self):
-        if not os.path.exists(self.filename):
-            parent = os.path.dirname(os.path.abspath(self.filename))
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with open(self.filename, 'w', encoding='utf-8') as f:
-                f.write(f"Cardputer Zero Ham Log - Station {self.station_callsign}\n")
-                f.write("<EOH>\n")
-
-    def sort_log_file(self):
-        with open(self.filename, 'r', encoding='utf-8', errors='replace') as f:
-            lines = f.readlines()
-        _write_lines_atomic(self.filename, _sort_adif_lines(lines))
 
     def log_qso(self, call, rst_s, rst_r, band, mode, freq="", qso_datetime=None, my_sota_ref="", sota_ref="", my_pota_ref="", pota_ref="", stx_string="", srx_string="", **kwargs):
+        """Adds a QSO to the log file. Raises OSError if it could not be saved."""
         if qso_datetime is None: qso_datetime = datetime.now(timezone.utc)
-        date_str, time_str = qso_datetime.strftime("%Y%m%d"), qso_datetime.strftime("%H%M")
-        
-        adif_record = (
-            f"<CALL:{len(call)}>{call} "
-            f"<RST_SENT:{len(rst_s)}>{rst_s} "
-            f"<RST_RCVD:{len(rst_r)}>{rst_r} "
-            f"<QSO_DATE:8>{date_str} "
-            f"<TIME_ON:4>{time_str} "
-            f"<BAND:{len(band)}>{band} "
-            f"<MODE:{len(mode)}>{mode} "
-        )
-        if freq: 
-            freq_formatted = freq.replace(',', '.')
-            adif_record += f"<FREQ:{len(freq_formatted)}>{freq_formatted} "
-        if self.station_callsign:
-            adif_record += f"<STATION_CALLSIGN:{len(self.station_callsign)}>{self.station_callsign} "
-        if self.my_gridsquare:
-            adif_record += f"<MY_GRIDSQUARE:{len(self.my_gridsquare)}>{self.my_gridsquare} "
-        if self.tx_pwr:
-            adif_record += f"<TX_PWR:{len(self.tx_pwr)}>{self.tx_pwr} "
-        if self.itu_zone:
-            adif_record += f"<MY_ITU_ZONE:{len(self.itu_zone)}>{self.itu_zone} "
-        if self.cq_zone:
-            adif_record += f"<MY_CQ_ZONE:{len(self.cq_zone)}>{self.cq_zone} "
-            
+
+        qso = {
+            "CALL": call,
+            "RST_SENT": rst_s,
+            "RST_RCVD": rst_r,
+            "QSO_DATE": qso_datetime.strftime("%Y%m%d"),
+            "TIME_ON": qso_datetime.strftime("%H%M"),
+            "BAND": band,
+            **mode_fields(mode),
+            "FREQ": freq,
+            "STATION_CALLSIGN": self.station_callsign,
+            "MY_GRIDSQUARE": self.my_gridsquare,
+            "TX_PWR": self.tx_pwr,
+            "MY_ITU_ZONE": self.itu_zone,
+            "MY_CQ_ZONE": self.cq_zone,
+        }
+
         if self.sota_mode == "1":
-            if my_sota_ref:
-                adif_record += f"<MY_SOTA_REF:{len(my_sota_ref)}>{my_sota_ref} "
-            if sota_ref:
-                adif_record += f"<SOTA_REF:{len(sota_ref)}>{sota_ref} "
+            qso["MY_SOTA_REF"] = my_sota_ref
+            qso["SOTA_REF"] = sota_ref
         elif self.pota_mode == "1":
-            if my_pota_ref:
-                adif_record += f"<MY_POTA_REF:{len(my_pota_ref)}>{my_pota_ref} "
-            if pota_ref:
-                adif_record += f"<POTA_REF:{len(pota_ref)}>{pota_ref} "
+            qso["MY_POTA_REF"] = my_pota_ref
+            qso["POTA_REF"] = pota_ref
             # P2P tag is useful for some tools even if implied by both refs
             if my_pota_ref and pota_ref:
-                adif_record += f"<P2P:3>YES "
+                qso["P2P"] = "YES"
         elif self.contest_mode == "1":
-            if stx_string:
-                # If numeric, log as STX, else STX_STRING
-                if stx_string.isdigit():
-                    adif_record += f"<STX:{len(stx_string)}>{stx_string} "
-                else:
-                    adif_record += f"<STX_STRING:{len(stx_string)}>{stx_string} "
-            if srx_string:
-                # If numeric, log as SRX, else SRX_STRING
-                if srx_string.isdigit():
-                    adif_record += f"<SRX:{len(srx_string)}>{srx_string} "
-                else:
-                    adif_record += f"<SRX_STRING:{len(srx_string)}>{srx_string} "
+            # Numeric serials go to STX/SRX, everything else to STX_STRING/SRX_STRING
+            qso["STX" if stx_string.isdigit() else "STX_STRING"] = stx_string
+            qso["SRX" if srx_string.isdigit() else "SRX_STRING"] = srx_string
 
-        for k, v in kwargs.items():
-            if v:
-                v_str = str(v)
-                adif_record += f"<{k}:{len(v_str)}>{v_str} "
+        qso.update(kwargs)
 
-        adif_record += "<EOR>\n"
+        header, records = read_adif(self.filename)
+        if not header and not records:
+            header = f"Cardputer Zero Ham Log - Station {self.station_callsign}\n<EOH>"
+        records.extend(_parse_records(format_adif_record(qso, auto_band=False)))
+        _write_adif(self.filename, header, records)
+        print(f"[+] Logged: {call} on {band} ({freq} MHz) at {qso['QSO_DATE']} {qso['TIME_ON']}")
 
-        with open(self.filename, 'a') as f: f.write(adif_record)
-        self.sort_log_file() # This was causing the overwrite issue
-        print(f"[+] Logged: {call} on {band} ({freq} MHz) at {date_str} {time_str}")
 
-# --- Hilfsfunktionen ---
 def get_band_from_freq(freq_str):
     try:
-        f = float(freq_str.replace(',', '.'))
-        if 1.8 <= f <= 2.0: return "160m"
-        if 3.5 <= f <= 3.8: return "80m"
-        if 7.0 <= f <= 7.2: return "40m"
-        if 10.1 <= f <= 10.15: return "30m"
-        if 14.0 <= f <= 14.35: return "20m"
-        if 18.068 <= f <= 18.168: return "17m"
-        if 21.0 <= f <= 21.45: return "15m"
-        if 24.89 <= f <= 24.99: return "12m"
-        if 28.0 <= f <= 29.7: return "10m"
-        if 50 <= f <= 54: return "6m"
-        if 144 <= f <= 148: return "2m"
-        if 430 <= f <= 440: return "70cm"
+        freq = float(freq_str.replace(',', '.'))
+    except (ValueError, AttributeError):
         return "N/A"
-    except (ValueError, TypeError): return "N/A"
+    for name, low, high in BANDS:
+        if low <= freq <= high:
+            return name
+    return "N/A"

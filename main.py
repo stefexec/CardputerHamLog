@@ -21,7 +21,6 @@ import pygame
 
 from config_manager import (
     load_app_state,
-    load_callsign_cache,
     load_user_config,
     save_app_state,
     save_user_config,
@@ -29,9 +28,9 @@ from config_manager import (
 from export_utils import export_by_date_adif, export_today_adif
 from font_util import CompositeFont
 from language import get_string
-from logger import ADIFLogger
+from logger import ADIFLogger, load_worked_calls, mode_fields, worked_key
 from lookup_utils import lookup_callsign
-from paths import app_path, data_path
+from paths import app_path, data_path, resolve_data_path
 from theme import Theme
 from ui_components import (
     AdditionalInfoScreen,
@@ -56,6 +55,7 @@ from ui_components import (
 W, H = 320, 170
 ESC_HOLD_SECONDS = 3.0
 ESC_OVERLAY_DELAY = 0.5
+LOOKUP_TIMEOUT = 12.0
 KBD_DEV = "/dev/input/by-path/platform-3f804000.i2c-event"
 
 EV_KEY = 1
@@ -224,7 +224,6 @@ def main():
     user_config = load_user_config()
     theme = Theme(user_config)
     app_state = load_app_state()
-    callsign_cache = load_callsign_cache(user_config["logfile"])
     lang = user_config.get("language", "en")
 
     try:
@@ -248,9 +247,8 @@ def main():
         lookup_screen,
     ) = (None,) * 11
     lookup_data_cache = {}
-    lookup_thread, lookup_result = None, None
-    lookup_active = False
-    pending_qso_data = None
+    # Running lookup: {"call", "deadline", "done", "result", "pending_qso"}
+    lookup = None
 
     def show_popup(message, duration=2.0):
         nonlocal show_log_popup, popup_end_time, popup_message
@@ -258,105 +256,106 @@ def main():
         show_log_popup = True
         popup_end_time = time.time() + duration
 
-    def start_lookup(callsign, clear_only=False):
-        nonlocal lookup_thread, lookup_result, lookup_active, lookup_data_cache
-        if clear_only:
-            if callsign.upper() in lookup_data_cache:
-                del lookup_data_cache[callsign.upper()]
+    def start_lookup(callsign, pending_qso=None):
+        nonlocal lookup
+        if lookup:
             return
 
-        if lookup_active:
-            return
-
-        lookup_result = None
-        lookup_active = True
-        show_popup(get_string(lang, "fetching_info"), duration=10.0)
+        job = {
+            "call": callsign.upper(),
+            "deadline": time.time() + LOOKUP_TIMEOUT,
+            "done": False,
+            "result": None,
+            "pending_qso": pending_qso,
+        }
+        lookup = job
+        show_popup(get_string(lang, "fetching_info"), duration=LOOKUP_TIMEOUT)
 
         def lookup_worker():
-            nonlocal lookup_result, lookup_active
             try:
                 provider = user_config.get("lookup_provider", "hamdb")
                 username = user_config.get("qrz_username", "")
                 password = user_config.get("qrz_password", "")
-                lookup_result = lookup_callsign(callsign, provider, username, password)
+                job["result"] = lookup_callsign(job["call"], provider, username, password)
             finally:
-                lookup_active = False
+                job["done"] = True
 
-        lookup_thread = threading.Thread(target=lookup_worker, daemon=True)
-        lookup_thread.start()
+        threading.Thread(target=lookup_worker, daemon=True).start()
 
-    def log_qso_and_reset(qso_data):
-        nonlocal callsign_cache, main_screen, pending_qso_data
-
-        call = qso_data["call"]
-        if user_config.get("lookup_auto", "0") == "1" and call.upper() not in lookup_data_cache:
-            pending_qso_data = qso_data
-            start_lookup(call.upper())
+    def log_qso_and_reset(qso_data, allow_lookup=True):
+        if qso_data["band"] == "N/A":
+            show_popup(get_string(lang, "freq_out_of_band"))
             return
 
-        logger = ADIFLogger(user_config)
-        extra_data = lookup_data_cache.get(call.upper()) or {}
+        call = qso_data["call"].strip().upper()
+        if (
+            allow_lookup
+            and user_config.get("lookup_auto", "0") == "1"
+            and call not in lookup_data_cache
+        ):
+            start_lookup(call, pending_qso=qso_data)
+            return
+
+        extra_data = lookup_data_cache.get(call) or {}
         if not isinstance(extra_data, dict):
             extra_data = {}
 
         log_kwargs = {}
-        if extra_data.get("name"):
-            log_kwargs["NAME"] = extra_data.get("name")
+        # HamDB returns first name and surname separately
+        name = " ".join(part for part in (extra_data.get("fname"), extra_data.get("name")) if part)
+        if name:
+            log_kwargs["NAME"] = name
         if extra_data.get("addr2"):
             log_kwargs["QTH"] = extra_data.get("addr2")
         if extra_data.get("grid"):
             log_kwargs["GRIDSQUARE"] = extra_data.get("grid")
 
-        logger.log_qso(
-            call.upper(),
-            qso_data["rst_s"],
-            qso_data["rst_r"],
-            qso_data["band"],
-            qso_data["mode"],
-            freq=qso_data["freq"],
-            qso_datetime=qso_data["qso_datetime"],
-            my_sota_ref=qso_data["my_sota"],
-            sota_ref=qso_data["sota_ref"],
-            my_pota_ref=qso_data["my_pota"],
-            pota_ref=qso_data["pota_ref"],
-            stx_string=qso_data["stx_str"],
-            srx_string=qso_data["srx_str"],
-            **log_kwargs,
-        )
-        callsign_cache.add(call.upper())
-        main_screen.callsign_cache = callsign_cache
+        try:
+            ADIFLogger(user_config).log_qso(
+                call,
+                qso_data["rst_s"],
+                qso_data["rst_r"],
+                qso_data["band"],
+                qso_data["mode"],
+                freq=qso_data["freq"],
+                qso_datetime=qso_data["qso_datetime"],
+                my_sota_ref=qso_data["my_sota"],
+                sota_ref=qso_data["sota_ref"],
+                my_pota_ref=qso_data["my_pota"],
+                pota_ref=qso_data["pota_ref"],
+                stx_string=qso_data["stx_str"],
+                srx_string=qso_data["srx_str"],
+                **log_kwargs,
+            )
+        except OSError as e:
+            # Keep the entered data so the QSO can be logged again
+            print(f"Could not write {user_config['logfile']}: {e}")
+            show_popup(get_string(lang, "write_failed"), duration=4.0)
+            return
 
-        stx_str = qso_data["stx_str"]
-        if user_config.get("contest_mode", "0") == "1" and stx_str.isdigit():
-            stx_str = str(int(stx_str) + 1).zfill(max(3, len(stx_str)))
-            main_screen.fields[2][0].value = stx_str
-            main_screen.fields[2][1].value = ""
+        key = worked_key(qso_data["band"], mode_fields(qso_data["mode"]))
+        main_screen.worked.setdefault(call, set()).add(key)
 
-        save_app_state(
-            qso_data["freq"],
-            qso_data["mode"],
-            qso_data["my_sota"],
-            qso_data["sota_ref"],
-            qso_data["my_pota"],
-            qso_data["pota_ref"],
-            stx_str,
-            qso_data["srx_str"],
-        )
-        app_state.update(
-            {
-                "freq": qso_data["freq"],
-                "mode": qso_data["mode"],
-                "my_sota": qso_data["my_sota"],
-                "sota_ref": qso_data["sota_ref"],
-                "my_pota": qso_data["my_pota"],
-                "pota_ref": qso_data["pota_ref"],
-                "stx_string": stx_str,
-                "srx_string": qso_data["srx_str"],
-            }
-        )
+        # Only touch the fields of the active mode, the others keep their last values
+        app_state.update({"freq": qso_data["freq"], "mode": qso_data["mode"]})
+        if user_config.get("sota_mode", "0") == "1":
+            app_state.update({"my_sota": qso_data["my_sota"], "sota_ref": qso_data["sota_ref"]})
+        elif user_config.get("pota_mode", "0") == "1":
+            app_state.update({"my_pota": qso_data["my_pota"], "pota_ref": qso_data["pota_ref"]})
+        elif user_config.get("contest_mode", "0") == "1":
+            stx_str = qso_data["stx_str"]
+            if stx_str.isdigit():
+                stx_str = str(int(stx_str) + 1).zfill(max(3, len(stx_str)))
+                main_screen.fields[2][0].value = stx_str
+                main_screen.fields[2][1].value = ""
+            app_state.update({"stx_string": stx_str, "srx_string": main_screen.fields[2][1].value})
+        try:
+            save_app_state(app_state)
+        except OSError as e:
+            print(f"Could not save session state: {e}")
+
         main_screen.fields[0][0].value = ""
-        if call.upper() in lookup_data_cache:
-            del lookup_data_cache[call.upper()]
+        lookup_data_cache.pop(call, None)
 
         show_popup(get_string(lang, "qso_logged"))
 
@@ -386,7 +385,30 @@ def main():
         open_menu,
         open_time_editor,
     )
-    main_screen.callsign_cache = callsign_cache
+    main_screen.worked = load_worked_calls(user_config["logfile"])
+
+    def apply_settings(changes):
+        nonlocal theme, lang, settings_menu
+        old_logfile = user_config["logfile"]
+        user_config.update(changes)
+        user_config["logfile"] = resolve_data_path(user_config["logfile"])
+        try:
+            save_user_config(user_config)
+        except OSError as e:
+            print(f"Could not save settings: {e}")
+            show_popup(get_string(lang, "write_failed"), duration=4.0)
+
+        theme = Theme(user_config)
+        lang = user_config.get("language", "en")
+        main_screen.theme = theme
+        main_screen.lang = lang
+        main_screen.update_fields()
+        if user_config["logfile"] != old_logfile:
+            main_screen.worked = load_worked_calls(user_config["logfile"])
+        if settings_menu:
+            active_index, scroll_offset = settings_menu.active_index, settings_menu.scroll_offset
+            settings_menu = SettingsMenu(font, small_font, lang, flag_sprite_sheet, theme)
+            settings_menu.active_index, settings_menu.scroll_offset = active_index, scroll_offset
 
     def has_active_subscreen():
         return any(
@@ -406,7 +428,7 @@ def main():
         )
 
     def handle_keydown(event):
-        nonlocal running, show_log_popup, lookup_screen, band_distribution_screen, statistics_menu, log_viewer, date_selector, active_settings_screen, settings_menu, about_screen, main_menu, time_editor, mode_selector, user_config, theme, lang
+        nonlocal running, show_log_popup, lookup_screen, band_distribution_screen, statistics_menu, log_viewer, date_selector, active_settings_screen, settings_menu, about_screen, main_menu, time_editor, mode_selector
 
         if event.key == pygame.K_F12:
             shot_dir = data_path("screenshots")
@@ -440,41 +462,39 @@ def main():
                 statistics_menu = None
             return
         if log_viewer:
-            if log_viewer.handle_event(event) == "close":
-                if getattr(log_viewer, "log_changed", False):
-                    callsign_cache = load_callsign_cache(user_config["logfile"])
-                    main_screen.callsign_cache = callsign_cache
+            res = log_viewer.handle_event(event)
+            if log_viewer.message:
+                show_popup(get_string(lang, log_viewer.message))
+                log_viewer.message = None
+            if res == "close":
+                if log_viewer.log_changed:
+                    main_screen.worked = load_worked_calls(user_config["logfile"])
                 log_viewer = None
             return
         if date_selector:
             res = date_selector.handle_event(event)
             if res != "active":
-                if res:
-                    filename, message = export_by_date_adif(user_config["logfile"], res)
-                    show_popup(message)
                 date_selector = None
-                active_settings_screen = None
+                if res:
+                    filename, message = export_by_date_adif(user_config["logfile"], res, lang)
+                    show_popup(message)
+                    if filename:
+                        active_settings_screen = None
             return
         if active_settings_screen:
             res = active_settings_screen.handle_event(event)
+            if res in ("export_today", "export_by_date"):
+                apply_settings(active_settings_screen.values())
             if res == "export_today":
-                filename, message = export_today_adif(user_config["logfile"])
+                filename, message = export_today_adif(user_config["logfile"], lang)
                 show_popup(message)
                 if filename:
                     active_settings_screen = None
             elif res == "export_by_date":
                 date_selector = DateSelector(datetime.now(timezone.utc), font, small_font, theme)
             elif res != "active":
-                user_config.update(res)
-                save_user_config(user_config)
-                theme = Theme(user_config)
-                main_screen.theme = theme
+                apply_settings(res)
                 active_settings_screen = None
-
-                lang = user_config.get("language", "en")
-                main_screen.lang = lang
-                main_screen.user_config = user_config
-                main_screen.update_fields()
             return
         if settings_menu:
             res = settings_menu.handle_event(event)
@@ -535,10 +555,9 @@ def main():
                 mode_selector = None
             return
 
-        if show_log_popup and time.time() > popup_end_time:
-            show_log_popup = False
-        if show_log_popup:
+        if lookup:
             return
+        show_log_popup = False
 
         if event.key == pygame.K_ESCAPE:
             show_popup(f"Hold ESC {int(ESC_HOLD_SECONDS)}s to exit", duration=1.5)
@@ -560,32 +579,21 @@ def main():
             if main_screen.is_auto_time and not isinstance(main_screen.qso_datetime, str):
                 main_screen.qso_datetime = datetime.now(timezone.utc)
 
-            if lookup_thread and not lookup_active:
-                lookup_thread.join()
-                lookup_thread = None
-
-                callsign_key = (
-                    pending_qso_data["call"].upper()
-                    if pending_qso_data
-                    else main_screen.fields[0][0].value.upper()
-                )
-
-                if lookup_result is None:
-                    if callsign_key in lookup_data_cache:
-                        del lookup_data_cache[callsign_key]
+            if lookup and (lookup["done"] or now > lookup["deadline"]):
+                job, lookup = lookup, None
+                show_log_popup = False
+                if job["result"] is None:
+                    lookup_data_cache.pop(job["call"], None)
                 else:
-                    lookup_data_cache[callsign_key] = lookup_result
+                    lookup_data_cache[job["call"]] = job["result"]
 
-                if pending_qso_data:
-                    log_qso_and_reset(pending_qso_data)
-                    pending_qso_data = None
+                if job["pending_qso"]:
+                    # Log the QSO even if the lookup failed, e.g. without network
+                    log_qso_and_reset(job["pending_qso"], allow_lookup=False)
                 else:
-                    show_log_popup = False
                     lookup_screen = LookupInfoScreen(
-                        font, small_font, theme, callsign_key, lookup_result, lang
+                        font, small_font, theme, job["call"], job["result"], lang
                     )
-
-                lookup_result = None
 
             if show_log_popup and now > popup_end_time:
                 show_log_popup = False
@@ -689,6 +697,8 @@ def main():
             elif log_viewer:
                 log_viewer.draw(screen)
             elif date_selector:
+                if active_settings_screen:
+                    active_settings_screen.draw(screen)
                 date_selector.draw(screen)
             elif active_settings_screen:
                 active_settings_screen.draw(screen)
@@ -701,23 +711,20 @@ def main():
             else:
                 main_screen.draw(screen)
 
-                if show_log_popup:
-                    popup_text = font.render(popup_message, True, theme.highlight_color)
-                    popup_width = max(200, popup_text.get_width() + 40)
-                    popup_rect = pygame.Rect(
-                        (screen.get_width() - popup_width) // 2, 45, popup_width, 60
-                    )
-                    pygame.draw.rect(screen, theme.popup_bg_color, popup_rect, border_radius=5)
-                    pygame.draw.rect(
-                        screen, theme.popup_border_color, popup_rect, 2, border_radius=5
-                    )
-                    text_rect = popup_text.get_rect(center=popup_rect.center)
-                    screen.blit(popup_text, text_rect)
-
                 if mode_selector:
                     mode_selector.draw(screen)
                 if time_editor:
                     time_editor.draw(screen)
+
+            if show_log_popup:
+                popup_text = font.render(popup_message, True, theme.highlight_color)
+                if popup_text.get_width() > W - 30:
+                    popup_text = small_font.render(popup_message, True, theme.highlight_color)
+                popup_width = min(W - 10, max(200, popup_text.get_width() + 40))
+                popup_rect = pygame.Rect((W - popup_width) // 2, 45, popup_width, 60)
+                pygame.draw.rect(screen, theme.popup_bg_color, popup_rect, border_radius=5)
+                pygame.draw.rect(screen, theme.popup_border_color, popup_rect, 2, border_radius=5)
+                screen.blit(popup_text, popup_text.get_rect(center=popup_rect.center))
 
             # 3-second ESC hold exit overlay
             if esc_down_at is not None and (now - esc_down_at) >= ESC_OVERLAY_DELAY:
@@ -741,6 +748,8 @@ def main():
 
             clock.tick(30)
     finally:
+        if lookup and lookup["pending_qso"]:
+            log_qso_and_reset(lookup["pending_qso"], allow_lookup=False)
         for fd in kbd_fds:
             try:
                 os.close(fd)

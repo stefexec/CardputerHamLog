@@ -1,25 +1,37 @@
 import os
 from encryption_utils import encrypt_password, decrypt_password, generate_key, KEY_FILE
-from paths import data_path, resolve_data_path
+from paths import data_path, resolve_data_path, write_atomic
 
 USER_CONFIG_FILE = data_path("config", "config.txt")
 APP_STATE_FILE = data_path("config", "session.gurk")
 
-def save_app_state(freq, mode, my_sota="", sota_ref="", my_pota="", pota_ref="", stx_string="", srx_string=""):
-    os.makedirs(os.path.dirname(APP_STATE_FILE), exist_ok=True)
-    with open(APP_STATE_FILE, 'w') as f:
-        f.write(f"freq={freq}\nmode={mode}\nmy_sota={my_sota}\nsota_ref={sota_ref}\nmy_pota={my_pota}\npota_ref={pota_ref}\nstx_string={stx_string}\nsrx_string={srx_string}\n")
+_APP_STATE_DEFAULTS = {
+    "freq": "145.500",
+    "mode": "FM",
+    "my_sota": "",
+    "sota_ref": "",
+    "my_pota": "",
+    "pota_ref": "",
+    "stx_string": "001",
+    "srx_string": "",
+}
+
+def _read_key_values(path):
+    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        return dict(line.strip().split('=', 1) for line in f if '=' in line)
+
+def save_app_state(state):
+    write_atomic(APP_STATE_FILE, "".join(
+        f"{key}={state.get(key, default)}\n" for key, default in _APP_STATE_DEFAULTS.items()
+    ))
 
 def load_app_state():
-    defaults = {"freq": "145.500", "mode": "FM", "my_sota": "", "sota_ref": "", "my_pota": "", "pota_ref": "", "stx_string": "001", "srx_string": ""}
-    if not os.path.exists(APP_STATE_FILE): return defaults
-    config = {}
-    with open(APP_STATE_FILE, 'r') as f:
-        for line in f:
-            if '=' in line: key, value = line.strip().split('=', 1); config[key] = value
-    for k in defaults:
-        if k not in config: config[k] = defaults[k]
-    return config
+    state = dict(_APP_STATE_DEFAULTS)
+    if os.path.exists(APP_STATE_FILE):
+        # Versions before 0.1.2 cleared the values of inactive modes, use the defaults for those
+        stored = _read_key_values(APP_STATE_FILE)
+        state.update({key: value for key, value in stored.items() if value})
+    return state
 
 _USER_CONFIG_DEFAULTS = {
     "station_callsign": "NOCALL",
@@ -38,6 +50,7 @@ _USER_CONFIG_DEFAULTS = {
     "lookup_auto": "0",
     "theme_bg": "20,20,30",
     "theme_text": "200,200,200",
+    "theme_box": "100,100,120",
     "theme_highlight": "100,255,100",
     "theme_typing": "255,165,0",
     "theme_dupe": "100,255,100",
@@ -53,47 +66,28 @@ _USER_CONFIG_DEFAULTS = {
 def save_user_config(config):
     if not os.path.exists(KEY_FILE):
         generate_key()
-    
-    os.makedirs(os.path.dirname(USER_CONFIG_FILE), exist_ok=True)
-    with open(USER_CONFIG_FILE, 'w') as f:
-        for key in _USER_CONFIG_DEFAULTS:
-            value = config.get(key, _USER_CONFIG_DEFAULTS[key])
-            if key == 'qrz_password' and value:
-                value = encrypt_password(value)
-            f.write(f"{key}={value}\n")
+
+    lines = []
+    for key, default in _USER_CONFIG_DEFAULTS.items():
+        value = config.get(key, default)
+        if key == 'qrz_password' and value:
+            value = encrypt_password(value)
+        lines.append(f"{key}={value}\n")
+    write_atomic(USER_CONFIG_FILE, "".join(lines), mode=0o600)
+
+def _load_password(value):
+    try:
+        return decrypt_password(value)
+    except Exception:
+        # A Fernet token whose key is gone is useless; anything else is a plain-text password.
+        return "" if value.startswith("gAAAA") else value
 
 def load_user_config():
-    if not os.path.exists(USER_CONFIG_FILE):
-        return dict(_USER_CONFIG_DEFAULTS)
-
     config = dict(_USER_CONFIG_DEFAULTS)
-    with open(USER_CONFIG_FILE, 'r') as f:
-        for line in f:
-            if '=' in line:
-                key, value = line.strip().split('=', 1)
-                if key in config:
-                    if key == 'qrz_password' and value:
-                        try:
-                            value = decrypt_password(value)
-                        except Exception:
-                            # handle case where password is not encrypted
-                            pass
-                    config[key] = value
-    for key, value in config.items():
-        if key.startswith("theme_") and not isinstance(value, str):
-            config[key] = ",".join(map(str, value))
-    config["logfile"] = resolve_data_path(config.get("logfile", ""))
+    if os.path.exists(USER_CONFIG_FILE):
+        stored = _read_key_values(USER_CONFIG_FILE)
+        config.update({key: value for key, value in stored.items() if key in config})
+        if config["qrz_password"]:
+            config["qrz_password"] = _load_password(config["qrz_password"])
+    config["logfile"] = resolve_data_path(config["logfile"])
     return config
-
-def load_callsign_cache(log_file):
-    cache = set()
-    if not os.path.exists(log_file): return cache
-    with open(log_file, 'r') as f:
-        for line in f:
-            if "<CALL:" in line:
-                try:
-                    call = line.split("<CALL:")[1].split(">")[1].split(" ")[0]
-                    cache.add(call.upper())
-                except IndexError:
-                    continue
-    return cache

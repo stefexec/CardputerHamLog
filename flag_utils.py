@@ -7,20 +7,33 @@ PREFIX_TO_COUNTRY = {
     "I": "it", 
     "EA": "es", "EB": "es", "EC": "es", "ED": "es", "EE": "es", "EF": "es", "EG": "es", "EH": "es", "AM": "es", "AN": "es", "AO": "es",
     "K": "us", "W": "us", "N": "us", "AA": "us", "AB": "us", "AC": "us", "AD": "us", "AE": "us", "AF": "us", "AG": "us", "AH": "us", "AI": "us", "AJ": "us", "AK": "us", "AL": "us",
-    "JA": "jp", "JE": "jp", "JF": "jp", "JG": "jp", "JH": "jp", "JI": "jp", "JJ": "jp", "JK": "jp", "JL": "jp", "7J": "jp", "7K": "jp", "7L": "jp", "7M": "jp", "7N": "jp", "8J": "jp", "8N": "jp",
+    "JA": "jp", "JE": "jp", "JF": "jp", "JG": "jp", "JH": "jp", "JI": "jp", "JJ": "jp", "JK": "jp", "JL": "jp", "JM": "jp", "JN": "jp", "JO": "jp", "JP": "jp", "JQ": "jp", "JR": "jp", "JS": "jp", "7J": "jp", "7K": "jp", "7L": "jp", "7M": "jp", "7N": "jp", "8J": "jp", "8N": "jp",
     "VE": "ca", "VA": "ca", "VO": "ca", "VY": "ca", "CY": "ca", "CZ": "ca", "CF": "ca", "CG": "ca", "CH": "ca", "CI": "ca", "CJ": "ca", "CK": "ca",
     "VK": "au", "VI": "au", "VJ": "au", "VL": "au", "VM": "au", "VN": "au", "VZ": "au", "AX": "au",
     "SP": "pl", "SQ": "pl", "SR": "pl", "SN": "pl", "SO": "pl", "3Z": "pl", "HF": "pl",
     "ON": "be", "OO": "be", "OP": "be", "OQ": "be", "OR": "be", "OS": "be", "OT": "be",
     "PA": "nl", "PB": "nl", "PC": "nl", "PD": "nl", "PE": "nl", "PF": "nl", "PG": "nl", "PH": "nl", "PI": "nl",
     "OE": "at", 
-    "HB": "ch", "HE": "ch",
+    "HB": "ch", "HE": "ch", "HB0": "li",
     "LA": "no", "LB": "no", "LC": "no", "LD": "no", "LE": "no", "LF": "no", "LG": "no", "LH": "no", "LI": "no", "LJ": "no", "LK": "no", "LL": "no", "LM": "no", "LN": "no",
     "SM": "se", "SA": "se", "SB": "se", "SC": "se", "SD": "se", "SE": "se", "SF": "se", "SG": "se", "SH": "se", "SI": "se", "SJ": "se", "SK": "se", "SL": "se", "7S": "se", "8S": "se",
-    "OZ": "dk", "OU": "dk", "OV": "dk", "OW": "dk", "OX": "dk", "OY": "dk",
+    "OZ": "dk", "OU": "dk", "OV": "dk", "OW": "dk", "OX": "gl", "OY": "fo",
     "OH": "fi", "OF": "fi", "OG": "fi", "OI": "fi",
-    "UR": "ua", "UT": "ua", "UY": "ua", "EM": "ua", "EN": "ua", "EO": "ua", "U5": "ua",
+    "UR": "ua", "US": "ua", "UT": "ua", "UU": "ua", "UV": "ua", "UW": "ua", "UX": "ua", "UY": "ua", "UZ": "ua", "EM": "ua", "EN": "ua", "EO": "ua", "U5": "ua",
     "R": "ru", "UA": "ru", "UB": "ru", "UC": "ru", "UD": "ru", "UE": "ru", "UF": "ru", "UG": "ru", "UH": "ru", "UI": "ru", "RA": "ru", "RV": "ru", "RW": "ru", "RX": "ru", "RZ": "ru",
+    "LY": "lt",
+    "YL": "lv",
+    "ES": "ee",
+    "TF": "is",
+    "EU": "by", "EV": "by", "EW": "by",
+    "ER": "md",
+    "4L": "ge",
+    "EK": "am",
+    "4J": "az", "4K": "az",
+    "UN": "kz", "UP": "kz",
+    "TK": "fr", "TM": "fr",
+    "9V": "sg",
+    "VR": "hk",
     "E7": "ba", 
     "9A": "hr", 
     "S5": "si", 
@@ -47,7 +60,7 @@ PREFIX_TO_COUNTRY = {
     "4X": "il", "4Z": "il", 
     "SU": "eg", 
     "5A": "ly", 
-    "7X": "dz", "7Y": "dz", "7Z": "dz",
+    "7X": "dz", "7Y": "dz",
     "CN": "ma", "5C": "ma", "5D": "ma", "5E": "ma", "5F": "ma", "5G": "ma",
     "ZS": "za", "ZR": "za", "ZU": "za", "ZT": "za",
     "LU": "ar", "LW": "ar", "LO": "ar", "LP": "ar", "LQ": "ar", "LR": "ar", "LS": "ar", "LT": "ar", "AY": "ar", "AZ": "ar",
@@ -170,6 +183,8 @@ def get_flag_surface(callsign, flag_sprite_sheet):
     Finds the longest matching prefix, gets the country code, and returns the
     corresponding flag surface from the sprite sheet.
     """
+    if not callsign or not flag_sprite_sheet:
+        return None
     callsign = callsign.upper()
     
     # Check for a matching prefix, from longest to shortest
