@@ -27,7 +27,7 @@ This project is currently in a pre-release, development phase, primarily targeti
 - **QSO Entry**: Log essential contact data including Callsign, Frequency (MHz), RST (Sent/Received), and Mode.
 - **Automatic Band Detection**: The band is automatically determined from the entered frequency.
 - **Time Management**: QSO time defaults to the current UTC time but can be manually set for any date and time.
-- **Dupe Checking**: Callsigns already in the log are highlighted.
+- **Dupe Checking**: Callsigns already in the log are highlighted. In Contest Mode only if they were worked on the same band and in the same mode.
 - **Callsign Flags**: Automatically displays the country flag next to the callsign prefix. (available offline)
 
 ### Special Operation Modes
@@ -48,7 +48,7 @@ Toggle between different modes to add relevant fields to the logging screen.
 - **Statistics**: Visualize your operating habits with a "Band Distribution" chart showing QSO counts per band.
 
 ### Data Export
-- **ADIF Format**: All logs are saved in a standard `.adi` file.
+- **ADIF Format**: All logs are saved in a standard `.adi` file, with modes such as USB, FT4 or DMR stored as ADIF submodes. Logs from older versions keep working and are converted on export.
 - **Flexible Export**: Export all of today's QSOs with a single click, or select a specific date to export.
 
 ### Customization
@@ -78,6 +78,10 @@ This application is built with Python and `pygame`.
     To run the logger in a simulated window on your PC, use the `--dev` flag.
     ```bash
     python main.py --dev
+    ```
+3.  **Run the Tests**:
+    ```bash
+    python -m unittest discover tests
     ```
 
 ### How It Works

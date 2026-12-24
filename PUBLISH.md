@@ -7,9 +7,9 @@ Portal: <https://dev.cardputer.cc/#/upload>
 
 ## Package
 
-- Debian package path: `build/hamlog_0.1.1_arm64.deb`
+- Debian package path: `build/hamlog_0.1.2_arm64.deb`
 - Package: `hamlog`
-- Version: `0.1.1`
+- Version: `0.1.2`
 - Architecture: `arm64`
 - Maintainer: `Gurkenwerfer <stefan@gurk.dev>`
 - APPLaunch desktop path: `/usr/share/APPLaunch/applications/hamlog.desktop`
@@ -47,12 +47,18 @@ Portal: <https://dev.cardputer.cc/#/upload>
 - [x] Listing copy and categories have been reviewed.
 - [x] Four clean 320 x 170 baseline screenshots exist.
 - [x] No credentials, tokens, or private server details are embedded.
-- [x] The user explicitly approved external submission.
+- [ ] The user explicitly approved external submission.
 
 ## Submission Result
 
-- Status: `submitted`
-- Submitted at: `2026-11-19T23:54:13Z`
-- Validation result: `Package Validation Passed (2/2 checks passing; awaiting maintainer merge after device demo video review)`
+- Status: `prepared, not submitted`
+- Submit with: `czdev publish --deb build/hamlog_0.1.2_arm64.deb`
+- Release URL: pending
+- Tracking or pull-request URL: pending
+
+### Previous: 0.1.1
+
+- Status: `published`
+- Submitted at: `2026-11-19T23:54:13Z`, merged at `2026-11-20T11:04:10Z`
 - Release URL: <https://github.com/stefexec/CardputerHamLog/releases/tag/v0.1.1>
 - Tracking or pull-request URL: <https://github.com/CardputerZero/packages/pull/526>
