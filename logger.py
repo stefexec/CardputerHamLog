@@ -172,10 +172,10 @@ def worked_key(band, fields):
     return band.lower(), mode
 
 
-def load_worked_calls(log_file):
-    """Maps each callsign in the log to the set of its worked_key()s."""
+def worked_calls(records):
+    """Maps each callsign to the set of its worked_key()s."""
     worked = {}
-    for record in load_records(log_file):
+    for record in records:
         call = record.fields.get("CALL", "").upper()
         if call:
             band = record.fields.get("BAND") or get_band_from_freq(record.fields.get("FREQ", ""))

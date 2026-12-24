@@ -65,11 +65,13 @@ PY_FILES=(
   export_utils.py
   flag_utils.py
   font_util.py
+  hud.py
   language.py
   logger.py
   lookup_utils.py
   main.py
   paths.py
+  power.py
   theme.py
   ui_components.py
   version.py

@@ -30,6 +30,11 @@ This project is currently in a pre-release, development phase, primarily targeti
 - **Dupe Checking**: Callsigns already in the log are highlighted. In Contest Mode only if they were worked on the same band and in the same mode.
 - **Callsign Flags**: Automatically displays the country flag next to the callsign prefix. (available offline)
 
+### Battery Saving
+- **Event driven**: The app sleeps until a key is pressed or the minute changes, and only sends changed lines to the display.
+- **Display off**: The display dims and turns off after 1 minute without input (adjustable under `Settings > Theme`). The next key only wakes it up.
+- **Status bar**: Shows local time and battery level.
+
 ### Special Operation Modes
 Toggle between different modes to add relevant fields to the logging screen.
 - **SOTA Mode**: Fields for `My SOTA Ref` and the contacted `SOTA Ref`.

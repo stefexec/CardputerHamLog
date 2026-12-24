@@ -28,6 +28,7 @@ import export_utils
 import logger
 import lookup_utils
 import main
+import power
 import ui_components
 from paths import data_path, resolve_data_path
 
@@ -171,7 +172,7 @@ class DataTest(HamLogTest):
 
         records = logger.load_records(LOG)
         self.assertEqual([logger.mode_name(r.fields) for r in records], list(old))
-        self.assertIn(("2m", "SSB"), logger.load_worked_calls(LOG)["DL0AA"])
+        self.assertIn(("2m", "SSB"), logger.worked_calls(logger.load_records(LOG))["DL0AA"])
 
         # Logging a new QSO leaves the old records alone, the export converts them
         logger.ADIFLogger({"logfile": LOG}).log_qso(
@@ -200,6 +201,44 @@ class DataTest(HamLogTest):
         self.assertEqual(selector.dt.year, 2027)
 
 
+class PowerTest(HamLogTest):
+    def setUp(self):
+        super().setUp()
+        self.level = self.write("90", data_path("brightness"))
+        patcher = mock.patch("power.BACKLIGHT", self.level)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.backlight = power.Backlight(0)
+        self.backlight.set_timeout("60")
+
+    def brightness(self):
+        return int(open(self.level).read())
+
+    def test_dims_turns_off_and_wakes(self):
+        light = self.backlight
+        self.assertEqual(light.seconds_left(0), 50)
+        light.update(50)
+        self.assertEqual((light.state, self.brightness()), ("dim", 30))
+        self.assertFalse(light.activity(55))  # a dimmed display still accepts the key
+        self.assertEqual(self.brightness(), 90)
+        light.update(105)
+        light.update(115)
+        self.assertEqual((light.state, self.brightness()), ("off", 0))
+        self.assertIsNone(light.seconds_left(115))
+        self.assertTrue(light.activity(200))
+        self.assertEqual((light.state, self.brightness()), ("on", 90))
+
+    def test_never(self):
+        self.backlight.set_timeout("0")
+        self.backlight.update(10**6)
+        self.assertEqual((self.backlight.seconds_left(0), self.brightness()), (None, 90))
+
+    def test_only_changed_rows_are_sent(self):
+        self.assertIsNone(main.changed_rows(b"aabbcc", b"aabbcc", 2))
+        self.assertEqual(main.changed_rows(None, b"aabbcc", 2), (0, 6))
+        self.assertEqual(main.changed_rows(b"aabbccdd", b"aaxbcxdd", 2), (2, 6))
+
+
 class AppTest(HamLogTest):
     """Drives the real main loop. A script yields once per frame and receives main()'s locals."""
 
@@ -210,21 +249,18 @@ class AppTest(HamLogTest):
         class Stop(Exception):
             pass
 
-        class Clock:
-            started = False
+        next(steps)
 
-            def tick(self, fps):
-                try:
-                    if not Clock.started:
-                        Clock.started = True
-                        next(steps)
-                    steps.send(sys._getframe(1).f_locals)
-                except StopIteration:
-                    raise Stop from None
+        def wait_for_input(fds, timeout, dev_mode):
+            try:
+                steps.send(sys._getframe(1).f_locals)
+            except StopIteration:
+                raise Stop from None
+            return []
 
-        pygame.init()
+        pygame.display.init()
         pygame.event.clear()
-        with mock.patch("pygame.time.Clock", Clock), mock.patch("main.lookup_callsign", lookup):
+        with mock.patch("main.wait_for_input", wait_for_input), mock.patch("main.lookup_callsign", lookup):
             with contextlib.suppress(Stop):
                 main.main()
 

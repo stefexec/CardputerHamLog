@@ -48,6 +48,7 @@ _USER_CONFIG_DEFAULTS = {
     "qrz_username": "",
     "qrz_password": "",
     "lookup_auto": "0",
+    "display_off": "60",
     "theme_bg": "20,20,30",
     "theme_text": "200,200,200",
     "theme_box": "100,100,120",
@@ -64,13 +65,12 @@ _USER_CONFIG_DEFAULTS = {
 }
 
 def save_user_config(config):
-    if not os.path.exists(KEY_FILE):
-        generate_key()
-
     lines = []
     for key, default in _USER_CONFIG_DEFAULTS.items():
         value = config.get(key, default)
         if key == 'qrz_password' and value:
+            if not os.path.exists(KEY_FILE):
+                generate_key()
             value = encrypt_password(value)
         lines.append(f"{key}={value}\n")
     write_atomic(USER_CONFIG_FILE, "".join(lines), mode=0o600)

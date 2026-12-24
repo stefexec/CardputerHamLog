@@ -125,6 +125,10 @@ STRINGS = {
         "fetching_info": "Fetching info...",
 
         # Messages
+        "last_qso": "Last",
+        "today": "Today",
+        "display_off": "Display off",
+        "never": "Never",
         "write_failed": "Could not save!",
         "freq_out_of_band": "Freq not in a ham band",
         "invalid_date_time": "Invalid date or time",
@@ -257,6 +261,10 @@ STRINGS = {
         "fetching_info": "Lade Info...",
 
         # Messages
+        "last_qso": "Letztes",
+        "today": "Heute",
+        "display_off": "Display aus",
+        "never": "Nie",
         "write_failed": "Speichern fehlgeschlagen!",
         "freq_out_of_band": "Frequenz in keinem Band",
         "invalid_date_time": "Datum/Zeit ungültig",
@@ -357,6 +365,10 @@ STRINGS = {
         "fetching_info": "正在获取信息...",
 
         # Messages and log editor
+        "last_qso": "上次",
+        "today": "今天",
+        "display_off": "关闭屏幕",
+        "never": "从不",
         "write_failed": "保存失败！",
         "freq_out_of_band": "频率不在业余波段内",
         "invalid_date_time": "日期或时间无效",
@@ -489,6 +501,10 @@ STRINGS = {
         "fetching_info": "Info ophalen...",
 
         # Messages and log editor
+        "last_qso": "Laatste",
+        "today": "Vandaag",
+        "display_off": "Scherm uit",
+        "never": "Nooit",
         "write_failed": "Opslaan mislukt!",
         "freq_out_of_band": "Frequentie buiten band",
         "invalid_date_time": "Datum/tijd ongeldig",
@@ -621,6 +637,10 @@ STRINGS = {
         "fetching_info": "Obteniendo info...",
 
         # Messages and log editor
+        "last_qso": "Último",
+        "today": "Hoy",
+        "display_off": "Apagar pant.",
+        "never": "Nunca",
         "write_failed": "¡Error al guardar!",
         "freq_out_of_band": "Frecuencia fuera de banda",
         "invalid_date_time": "Fecha/hora no válida",
@@ -753,6 +773,10 @@ STRINGS = {
         "fetching_info": "A obter informação...",
 
         # Messages and log editor
+        "last_qso": "Último",
+        "today": "Hoje",
+        "display_off": "Desligar ecrã",
+        "never": "Nunca",
         "write_failed": "Erro ao guardar!",
         "freq_out_of_band": "Frequência fora da banda",
         "invalid_date_time": "Data/hora inválida",
@@ -885,6 +909,10 @@ STRINGS = {
         "fetching_info": "Recupero info...",
 
         # Messages and log editor
+        "last_qso": "Ultimo",
+        "today": "Oggi",
+        "display_off": "Spegni sch.",
+        "never": "Mai",
         "write_failed": "Salvataggio fallito!",
         "freq_out_of_band": "Frequenza fuori banda",
         "invalid_date_time": "Data/ora non valida",

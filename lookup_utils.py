@@ -62,6 +62,8 @@ def _get_qrz_session_key(username, password):
     
     return None, "Failed to connect to QRZ.com"
 
+_qrz_sessions = {}
+
 def lookup_callsign_qrz(callsign, username, password):
     """
     Looks up a callsign using the QRZ.com API.
@@ -70,14 +72,21 @@ def lookup_callsign_qrz(callsign, username, password):
     if not callsign:
         return None
 
-    session_key, error = _get_qrz_session_key(username, password)
-    
+    # Reuse the session, a login costs an extra request over Wi-Fi each time
+    account = (username, password)
+    reused = account in _qrz_sessions
+    if reused:
+        session_key, error = _qrz_sessions[account], None
+    else:
+        session_key, error = _get_qrz_session_key(username, password)
+
     if error:
         print(f"QRZ.com Auth Error: {error}")
         return None
     
     if not session_key:
         return None
+    _qrz_sessions[account] = session_key
 
     url = f"https://xmldata.qrz.com/xml/current/?s={session_key};callsign={quote(callsign, safe='')}"
 
@@ -95,6 +104,10 @@ def lookup_callsign_qrz(callsign, username, password):
                 if session_node is not None:
                     error = session_node.findtext('{http://xmldata.qrz.com}Error')
                     if error:
+                        if "session" in error.lower():
+                            del _qrz_sessions[account]
+                            if reused:
+                                return lookup_callsign_qrz(callsign, username, password)
                         print(f"QRZ.com API Error: {error}")
                         return None
 

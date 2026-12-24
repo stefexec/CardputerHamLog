@@ -8,6 +8,9 @@ def _parse_color(color_str, default):
         pass
     return tuple(int(part) for part in default.split(','))
 
+def _mix(base, other, amount):
+    return tuple(round(a + (b - a) * amount) for a, b in zip(base, other))
+
 class Theme:
     def __init__(self, user_config):
         self.bg_color = _parse_color(user_config.get("theme_bg"), "20,20,30")
@@ -26,3 +29,7 @@ class Theme:
         self.scrollbar_track_color = _parse_color(user_config.get("theme_scrollbar_track"), "40,40,60")
         self.scrollbar_handle_color = _parse_color(user_config.get("theme_scrollbar_handle"), "80,80,100")
         self.log_header_color = _parse_color(user_config.get("theme_log_header"), "180,180,180")
+
+        # Derived, so they fit every custom theme
+        self.card_color = _mix(self.bg_color, self.text_color, 0.12)
+        self.muted_color = _mix(self.bg_color, self.text_color, 0.6)
